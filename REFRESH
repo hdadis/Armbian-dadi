@@ -2,7 +2,7 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #!/bin/bash
 
 # ==============================================================================
-# Cleanup & Refresh STB Armbian HG680P  (v2)
+# Cleanup & Refresh STB Armbian HG680P  (v3)
 # Layanan: AdGuardHome, Unbound, Samba, Shinobi, MOCP, CUPS, Nginx, n8n,
 #          Cloudflared, Telegram, emulator PS1/NES/GBA, aria2 + yt-dlp
 #
@@ -11,11 +11,16 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #   ROM, rekaman Shinobi, playlist MOC, dan folder mount jaringan (sshfs/cifs/nfs
 #   seperti /mnt/External/Downloads/IDM).
 #
+# BARU (v3): Unbound & AdGuardHome (instalasi native/systemd) di-restart tiap
+#   pembersihan agar cache DNS segar. Urutan: Unbound dulu, baru AdGuardHome.
+#   Matikan lewat RESTART_DNS="no" di bagian PENGATURAN.
+#
 # Perintah:
 #   clean-stb            pembersihan penuh manual (APT, swap, RAM, dll)
 #   clean-stb --all      seperti di atas + hapus SEMUA file unduhan n8n sekarang
 #   clean-stb --auto     versi ringan & aman (ini yang dipakai cron tiap 5 jam)
 #   refresh-web          hanya rapikan izin website & reload Nginx
+#   restart-dns          hanya restart Unbound + AdGuardHome
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -31,8 +36,8 @@ LOG_FILE="/var/log/cleanup-stb.log"
 MODE="${1:-full}"
 
 case "$MODE" in
-  full|--all|--auto|--web-only) ;;
-  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only]"; exit 1 ;;
+  full|--all|--auto|--web-only|--dns-only) ;;
+  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only | --dns-only]"; exit 1 ;;
 esac
 
 # ------------------------------------------------------------------------------
@@ -45,6 +50,9 @@ ADGUARD_DIR="/opt/AdGuardHome"  # lokasi AdGuard Home (dideteksi otomatis jika b
 ADGUARD_AUTO_RESET_MB=20        # mode otomatis: reset statistik AdGuard hanya jika > sekian MB
 PURGE_COMPILER="no"             # "yes" = hapus build-essential (gcc/g++) saat clean-stb manual
 SWAP_TARGET_MB=1024             # ukuran ideal /swapfile
+RESTART_DNS="yes"               # "yes" = restart Unbound & AdGuardHome tiap pembersihan
+DNS_TEST_DOMAIN="example.com"   # domain untuk tes DNS setelah restart
+ADGUARD_RESTARTED=0             # (internal) 1 jika AdGuard sudah di-restart oleh clean_adguard
 
 CLEAN_DIRS=(
   "/root/n8n/downloads"
@@ -112,6 +120,21 @@ is_remote_fs() {
 yt_running() {
   YT_PIDS=$(pgrep -f '^([^ ]*python[0-9.]* )?[^ ]*/yt-dlp( |$)' 2>/dev/null | tr '\n' ' ')
   [ -n "$YT_PIDS" ]
+}
+
+# true jika unit service terpasang
+svc_exists() {
+  systemctl list-unit-files "$1.service" 2>/dev/null | grep -q "^$1.service"
+}
+
+# tunggu service aktif (maks $2 detik)
+wait_active() {
+  local svc="$1" max="${2:-10}" i
+  for ((i = 0; i < max; i++)); do
+    systemctl is-active --quiet "$svc" 2>/dev/null && return 0
+    sleep 1
+  done
+  return 1
 }
 
 # ------------------------------------------------------------------------------
@@ -235,9 +258,55 @@ clean_adguard() {
   systemctl start AdGuardHome
   sleep 2
   if systemctl is-active --quiet AdGuardHome; then
+    ADGUARD_RESTARTED=1
     log "Selesai! AdGuard Home aktif lagi (pengaturan, blocklist & login tidak disentuh)."
   else
     warn "AdGuard Home TIDAK aktif setelah dibersihkan! Cek: systemctl status AdGuardHome"
+  fi
+}
+
+# Restart Unbound (native/systemd). Dijalankan SEBELUM AdGuardHome karena
+# AdGuardHome biasanya memakai Unbound sebagai upstream.
+restart_unbound() {
+  [ "$RESTART_DNS" = "yes" ] || return 0
+  svc_exists unbound || return 0
+  log "Restart Unbound (cache DNS dikosongkan)..."
+  systemctl restart unbound 2>/dev/null || true
+  if wait_active unbound 10; then
+    log "Unbound aktif kembali."
+  else
+    warn "Unbound TIDAK aktif setelah restart! Cek: systemctl status unbound"
+  fi
+}
+
+# Restart AdGuardHome (native/systemd). Dilewati jika clean_adguard sudah
+# me-restart-nya pada putaran ini, supaya DNS tidak terputus dua kali.
+restart_adguard() {
+  [ "$RESTART_DNS" = "yes" ] || return 0
+  svc_exists AdGuardHome || return 0
+  if [ "$ADGUARD_RESTARTED" = "1" ]; then
+    log "AdGuard Home sudah di-restart saat pembersihan, restart ulang dilewati."
+  else
+    log "Restart AdGuard Home..."
+    systemctl restart AdGuardHome 2>/dev/null || true
+    if wait_active AdGuardHome 10; then
+      log "AdGuard Home aktif kembali."
+    else
+      warn "AdGuard Home TIDAK aktif setelah restart! Cek: systemctl status AdGuardHome"
+      return 0
+    fi
+  fi
+  dns_check
+}
+
+# Tes cepat apakah resolusi DNS sistem berjalan setelah restart (hanya laporan).
+dns_check() {
+  [ "$RESTART_DNS" = "yes" ] || return 0
+  sleep 2
+  if timeout 5 getent hosts "$DNS_TEST_DOMAIN" >/dev/null 2>&1; then
+    log "Tes DNS ($DNS_TEST_DOMAIN): OK"
+  else
+    warn "Tes DNS ($DNS_TEST_DOMAIN) gagal. Cek: systemctl status unbound AdGuardHome"
   fi
 }
 
@@ -373,6 +442,12 @@ sudo /bin/bash /root/cleanup.sh --web-only
 EOS
   chmod +x /usr/local/bin/refresh-web
 
+cat << 'EOS' > /usr/local/bin/restart-dns
+#!/bin/bash
+sudo /bin/bash /root/cleanup.sh --dns-only
+EOS
+  chmod +x /usr/local/bin/restart-dns
+
 cat << 'EOS' > /usr/local/bin/clean-stb
 #!/bin/bash
 sudo /bin/bash /root/cleanup.sh "$@"
@@ -411,6 +486,14 @@ if [ "$MODE" = "--web-only" ]; then
   exit 0
 fi
 
+# MODE CEPAT: hanya restart Unbound + AdGuardHome (tetap jalan walau RESTART_DNS="no")
+if [ "$MODE" = "--dns-only" ]; then
+  RESTART_DNS="yes"
+  restart_unbound
+  restart_adguard
+  exit 0
+fi
+
 # MODE OTOMATIS (cron tiap 5 jam): ringan, tidak mengubah paket/swap/izin tanpa perlu
 if [ "$MODE" = "--auto" ]; then
   echo "=== $(date '+%F %T') | pembersihan otomatis ==="
@@ -422,7 +505,9 @@ if [ "$MODE" = "--auto" ]; then
   clean_pm2_logs
   vacuum_journal
   clean_tmp 1440
+  restart_unbound
   clean_adguard auto
+  restart_adguard
   refresh_nginx_web false
   refresh_ram auto
   echo "Sebelum: $BEFORE"
@@ -458,7 +543,9 @@ truncate_logs
 clean_pm2_logs
 vacuum_journal
 clean_tmp 60
+restart_unbound
 clean_adguard full
+restart_adguard
 refresh_nginx_web true
 refresh_ram full
 
@@ -474,7 +561,7 @@ report_shinobi
 sep
 log "PEMBERSIHAN & REFRESH SELESAI! Pengaturan layanan tidak diubah."
 log "Jadwal otomatis : tiap 5 jam (mode --auto, riwayat di $LOG_FILE)."
-log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx)."
+log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx) | 'restart-dns' (Unbound + AdGuardHome)."
 sep
 EOF
 
