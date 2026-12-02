@@ -53,6 +53,7 @@ SWAP_TARGET_MB=1024             # ukuran ideal /swapfile
 RESTART_DNS="yes"               # "yes" = restart Unbound & AdGuardHome tiap pembersihan
 DNS_TEST_DOMAIN="example.com"   # domain untuk tes DNS setelah restart
 ADGUARD_RESTARTED=0             # (internal) 1 jika AdGuard sudah di-restart oleh clean_adguard
+CLEAN_EXTRA="yes"               # "yes" = bersihkan Docker dangling, __pycache__, core dump, Trash
 
 CLEAN_DIRS=(
   "/root/n8n/downloads"
@@ -310,6 +311,43 @@ dns_check() {
   fi
 }
 
+# Pembersihan tambahan yang aman: sisa Docker (hanya image dangling & cache build,
+# TIDAK menyentuh container, volume, atau /opt/anythingllm), __pycache__, core dump,
+# Tong Sampah, dan batas ukuran journal permanen (hanya mode penuh).
+clean_extra() {
+  local mode="$1" t conf="/etc/systemd/journald.conf.d/cleanup-stb.conf" want
+  [ "$CLEAN_EXTRA" = "yes" ] || return 0
+  log "Pembersihan tambahan (Docker dangling, __pycache__, core dump, Tong Sampah)..."
+
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    docker image prune -f >/dev/null 2>&1 || true
+    docker builder prune -f >/dev/null 2>&1 || true
+  fi
+
+  find /opt /root /home -xdev -type d -name __pycache__ \
+    -exec rm -rf --one-file-system {} + 2>/dev/null || true
+
+  find /var/lib/systemd/coredump /var/crash -xdev -mindepth 1 -type f -delete 2>/dev/null || true
+
+  for t in /root/.local/share/Trash /home/*/.local/share/Trash; do
+    [ -d "$t" ] || continue
+    find "$t" -xdev -mindepth 1 -delete 2>/dev/null || true
+  done
+
+  # Batas journal permanen (sekali pasang; journald di-restart hanya jika berubah)
+  if [ "$mode" = "full" ]; then
+    want="[Journal]
+SystemMaxUse=${JOURNAL_KEEP_SIZE}
+RuntimeMaxUse=${JOURNAL_KEEP_SIZE}"
+    if [ "$(cat "$conf" 2>/dev/null)" != "$want" ]; then
+      mkdir -p /etc/systemd/journald.conf.d
+      printf '%s\n' "$want" > "$conf"
+      systemctl restart systemd-journald 2>/dev/null || true
+      log "Batas journal permanen dipasang (${JOURNAL_KEEP_SIZE}) di $conf."
+    fi
+  fi
+}
+
 # Rapikan izin website tanpa mengubah yang sudah benar, lalu reload Nginx.
 # Bit eksekusi file dipertahankan. Reload hanya jika ada yang berubah (atau dipaksa).
 refresh_nginx_web() {
@@ -505,6 +543,7 @@ if [ "$MODE" = "--auto" ]; then
   clean_pm2_logs
   vacuum_journal
   clean_tmp 1440
+  clean_extra auto
   restart_unbound
   clean_adguard auto
   restart_adguard
@@ -543,6 +582,7 @@ truncate_logs
 clean_pm2_logs
 vacuum_journal
 clean_tmp 60
+clean_extra full
 restart_unbound
 clean_adguard full
 restart_adguard
