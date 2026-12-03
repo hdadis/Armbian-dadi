@@ -612,6 +612,9 @@ def cmd_mulai(a):
     except ValueError:
         log.error("Area belum diisi/ tidak valid. Jalankan: cari-papan setup")
         return 1
+    if not (-11.5 <= lat <= 6.5 and 94 <= lon <= 142):
+        log.error("Koordinat %.5f,%.5f di luar Indonesia. Perbaiki: cari-papan setup (contoh -6.3897, 106.7394)", lat, lon)
+        return 1
     if radius > 6000:
         log.warning("Radius %d m besar sekali, dibatasi 6000 m", radius)
         radius = 6000
@@ -748,6 +751,31 @@ def cmd_tes(a):
     return 0 if ok_all else 1
 
 
+def parse_koordinat(s):
+    """Terima desimal (-6.3897, 106.7394) atau DMS (6°23'22.8"S 106°44'21.8"E)."""
+    s = s.strip().replace(",", " ") if "°" in s else s.strip()
+    if "°" in s:
+        pola = r"(\d+(?:\.\d+)?)\s*[°º]\s*(?:(\d+(?:\.\d+)?)\s*['′’]\s*)?(?:(\d+(?:\.\d+)?)\s*(?:\"|″|”|''|′′)\s*)?([NSEWnsew])"
+        hasil = re.findall(pola, s)
+        if len(hasil) >= 2:
+            nilai = {}
+            for d, m, dt, h in hasil[:2]:
+                v = float(d) + float(m or 0) / 60.0 + float(dt or 0) / 3600.0
+                h = h.upper()
+                if h in ("S", "W"):
+                    v = -v
+                nilai[h] = v
+            lat = nilai.get("S", nilai.get("N"))
+            lon = nilai.get("E", nilai.get("W"))
+            if lat is not None and lon is not None:
+                return lat, lon
+        return None
+    m = re.findall(r"-?\d+(?:\.\d+)?", s)
+    if len(m) >= 2:
+        return float(m[0]), float(m[1])
+    return None
+
+
 def _tanya(label, default=""):
     s = input("%s%s: " % (label, " [%s]" % default if default else "")).strip()
     return s or default
@@ -766,12 +794,20 @@ def cmd_setup(a):
         set_conf("GEMINI_KEYS", ",".join(x.strip() for x in g.split(",") if x.strip()))
     cur = ("%s, %s" % (c["AREA_LAT"], c["AREA_LON"])) if c["AREA_LAT"] else ""
     s = _tanya("\nKoordinat pusat area (tempel dari Google Maps, contoh -6.3897, 106.7394)", cur)
-    m = re.findall(r"-?\d+(?:\.\d+)?", s)
-    if len(m) >= 2 and abs(float(m[0])) <= 90 and abs(float(m[1])) <= 180:
-        set_conf("AREA_LAT", m[0])
-        set_conf("AREA_LON", m[1])
+    kor = parse_koordinat(s) if s else None
+    if kor:
+        lat, lon = kor
+        if lat > 0 and 95 <= lon <= 141:
+            if _tanya("Latitude positif berarti utara khatulistiwa. Depok/Bogor seharusnya negatif. Jadikan negatif? (y/n)", "y").lower().startswith("y"):
+                lat = -lat
+        if -11.5 <= lat <= 6.5 and 94 <= lon <= 142:
+            set_conf("AREA_LAT", "%.6f" % lat)
+            set_conf("AREA_LON", "%.6f" % lon)
+            print("Area diset ke %.6f, %.6f" % (lat, lon))
+        else:
+            print("Koordinat %.4f, %.4f di luar Indonesia, TIDAK disimpan. Contoh benar: -6.3897, 106.7394" % (lat, lon))
     elif s:
-        print("Koordinat tidak dikenali, dilewati.")
+        print("Koordinat tidak dikenali, dilewati. Contoh benar: -6.3897, 106.7394")
     r = _tanya("Radius area (meter, disarankan 1000-2000)", c["AREA_RADIUS_M"])
     if r.isdigit():
         set_conf("AREA_RADIUS_M", r)
