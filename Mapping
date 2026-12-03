@@ -1,14 +1,24 @@
 #!/bin/bash
 # =============================================================================
-#  CARI PAPAN DIJUAL  -  installer native untuk Armbian HG680P
-#  Alur : foto jalanan Mapillary -> dibaca Gemini -> Excel (pemilik vs agen)
-#  Lokasi aplikasi : /opt/cari-papan      Perintah : cari-papan
-#  Aman dijalankan ulang (config & API key tidak ditimpa).
+#  patch-iklan-2 : Excel baru hanya berisi temuan BARU (bukan akumulasi semua run)
+#
+#  Masalah : buat_excel() mengambil SEMUA baris tabel temuan, jadi tiap file
+#            Excel baru ikut membawa data dari run-run sebelumnya.
+#  Perbaikan:
+#    - kolom baru temuan.dilaporkan (0 = belum masuk Excel, 1 = sudah)
+#    - data lama otomatis dianggap sudah dilaporkan (tidak muncul lagi)
+#    - Excel hanya memuat temuan dilaporkan=0, lalu ditandai 1 setelah file tersimpan
+#    - papan yang sama (nomor HP + lokasi) dengan yang sudah pernah dilaporkan
+#      tidak dimunculkan lagi walau terfoto dari sudut/foto berbeda
+#    - tidak ada temuan baru -> Excel tidak dibuat
+#    - "iklan excel" tetap bisa membuat rekap SEMUA data (file berakhiran _semua)
+#
+#  Aman dijalankan ulang. File asli dicadangkan, dicek syntax, dikembalikan bila gagal.
 # =============================================================================
 set -uo pipefail
 
-APP="/opt/cari-papan"
-BIN="/usr/local/bin/cari-papan"
+APP="${CARI_PAPAN_DIR:-/opt/cari-papan}"
+PYF="$APP/cari_papan.py"
 
 G='\033[0;32m'; Y='\033[1;33m'; R='\033[0;31m'; B='\033[0;36m'; N='\033[0m'
 info() { echo -e "${B}[INFO]${N} $*"; }
@@ -16,974 +26,209 @@ ok()   { echo -e "${G}[ OK ]${N} $*"; }
 warn() { echo -e "${Y}[WARN]${N} $*"; }
 fail() { echo -e "${R}[GAGAL]${N} $*"; exit 1; }
 
-[ "$(id -u)" -eq 0 ] || fail "Jalankan sebagai root (sudo -i)."
-command -v apt-get >/dev/null 2>&1 || fail "Script ini untuk Debian/Armbian/Ubuntu (apt)."
+[ "$(id -u)" -eq 0 ] || [ -n "${CARI_PAPAN_DIR:-}" ] || fail "Jalankan sebagai root (sudo -i)."
+[ -f "$PYF" ] || fail "Tidak menemukan $PYF. Pasang dulu dengan install-cari-papan.sh."
 
-echo
-echo "=========================================="
-echo "   INSTALL CARI PAPAN DIJUAL (HG680P)"
-echo "=========================================="
-
-# ---------- 1. Cek sistem ----------
-info "Cek sistem..."
-YEAR=$(date +%Y)
-if [ "$YEAR" -lt 2025 ]; then
-  warn "Jam sistem belum benar ($(date)). STB tanpa RTC perlu sinkron internet."
-  warn "Coba: timedatectl set-ntp true   (tanpa jam benar, HTTPS bisa gagal)"
+if grep -q 'dilaporkan' "$PYF"; then
+  ok "Patch ini sudah terpasang sebelumnya, tidak ada yang diubah."
+  exit 0
 fi
-mkdir -p /opt
-FREE_MB=$(df -Pm /opt | awk 'NR==2{print $4}')
-[ "${FREE_MB:-0}" -ge 300 ] || fail "Ruang disk /opt kurang dari 300 MB (sisa ${FREE_MB} MB)."
-RAM_MB=$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo)
-ok "Disk bebas ${FREE_MB} MB, RAM ${RAM_MB} MB"
 
-# ---------- 2. Paket native ----------
-info "Memasang paket (python3, requests, openpyxl, pillow, rsync, ssh)..."
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y >/dev/null 2>&1 || warn "apt-get update bermasalah, lanjut dengan cache yang ada."
-apt-get install -y --no-install-recommends \
-  python3 python3-requests python3-openpyxl python3-pil \
-  rsync openssh-client util-linux ca-certificates nano >/dev/null 2>&1 \
-  || warn "Sebagian paket gagal lewat apt, dicoba verifikasi manual."
-
-if ! python3 -c "import requests, openpyxl" 2>/dev/null; then
-  warn "Modul Python belum lengkap, coba lewat pip..."
-  apt-get install -y python3-pip >/dev/null 2>&1 || true
-  pip3 install --break-system-packages requests openpyxl >/dev/null 2>&1 \
-    || pip3 install requests openpyxl >/dev/null 2>&1 || true
+# Jangan patch saat proses pencarian sedang jalan: proses lama masih memakai kode lama
+# dan temuannya akan salah ditandai "sudah dilaporkan".
+mkdir -p "$APP/data"
+if ! flock -n "$APP/data/run.lock" true 2>/dev/null; then
+  fail "Pencarian masih berjalan. Hentikan dulu dengan 'iklan henti', tunggu selesai, lalu ulangi patch ini."
 fi
-python3 -c "import requests, openpyxl" 2>/dev/null \
-  || fail "Modul requests/openpyxl tidak bisa dipasang. Cek koneksi internet lalu ulangi."
-if python3 -c "import PIL" 2>/dev/null; then
-  ok "Pillow tersedia (foto bukti akan tertanam di Excel)"
-else
-  warn "Pillow tidak ada, Excel tetap jalan tapi tanpa thumbnail foto."
-fi
-ok "Paket siap"
 
-# ---------- 3. Folder ----------
-info "Menyiapkan folder di $APP ..."
-mkdir -p "$APP"/{data,hasil,bukti,log}
-chmod 700 "$APP"
+info "Mencadangkan program lama -> cari_papan.py.bak-patch2"
+cp -f "$PYF" "$PYF.bak-patch2" || fail "Gagal membuat cadangan."
 
-# ---------- 4. Program utama (Python) ----------
-info "Menulis program utama..."
-[ -f "$APP/cari_papan.py" ] && cp -f "$APP/cari_papan.py" "$APP/cari_papan.py.bak"
+info "Menerapkan patch..."
+python3 - "$PYF" <<'PYEOF'
+import sys
 
-cat > "$APP/cari_papan.py" <<'PYEOF'
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Cari Papan Dijual: Mapillary -> Gemini -> Excel (untuk Armbian HG680P)."""
-import os, sys, re, json, time, math, sqlite3, base64, argparse, logging
-import subprocess, signal, io
-from datetime import datetime, timedelta, timezone
-from logging.handlers import RotatingFileHandler
-import requests
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
 
-BASE = "/opt/cari-papan"
-CONF = BASE + "/config.env"
-DB_PATH = BASE + "/data/cache.db"
-BUKTI = BASE + "/bukti"
-HASIL = BASE + "/hasil"
-LOG_PATH = BASE + "/log/cari-papan.log"
-WIB = timezone(timedelta(hours=7))
+EDITS = []
 
-DEFAULTS = {
-    "MAPILLARY_TOKEN": "",
-    "GEMINI_KEYS": "",
-    "GEMINI_MODEL": "gemini-3.5-flash-lite",
-    "AREA_LAT": "",
-    "AREA_LON": "",
-    "AREA_RADIUS_M": "1500",
-    "MAX_BULAN": "12",
-    "JARAK_ANTAR_FOTO_M": "15",
-    "FOTO_PER_REQUEST": "4",
-    "MAX_FOTO_PER_RUN": "400",
-    "JEDA_DETIK": "4",
-    "TARGET_HOST": "192.168.18.2",
-    "TARGET_USER": "root",
-    "TARGET_DIR": "/mnt/External/Downloads/IDM",
-}
-
-MAPI_URL = "https://graph.mapillary.com/images"
-MAPI_FIELDS = "id,captured_at,geometry,thumb_1024_url,compass_angle,is_pano"
-GEM_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-
-PROMPT = """Kamu membaca foto jalanan di Indonesia. Kamu menerima {N} foto, masing-masing diawali label "FOTO k".
-
-Untuk SETIAP foto, cari papan, spanduk, banner, stiker, atau tulisan cat di tembok/pagar yang MENAWARKAN PROPERTI UNTUK DIJUAL
-(contoh: DIJUAL, JUAL, DIJUAL CEPAT, DIJUAL BU). Abaikan papan sewa/kontrak, iklan produk lain, dan tulisan yang tidak terbaca.
-
-Aturan:
-- telepon: salin nomor HANYA jika angkanya benar-benar terbaca jelas. Jangan menebak digit. Jika hanya sebagian terbaca, isi telepon [] dan jelaskan di teks.
-- penjual: "agen" jika ada logo/nama kantor agen atau brand properti (Ray White, ERA, Century 21, RE/MAX, "Properti", "Agen", "Marketing", "Broker", nama PT properti);
-  "pemilik" jika tertulis pemilik/owner/langsung/tanpa perantara/dijual oleh pemilik;
-  "kemungkinan_pemilik" jika hanya ada nomor pribadi tanpa brand atau logo.
-- tipe_properti: salah satu dari rumah, tanah, ruko, gudang, apartemen, kos, lainnya.
-- nama_agen: nama agen/kantor jika ada, selain itu "".
-- teks: tulis ulang isi papan secara singkat (maksimal 200 karakter).
-- yakin: angka 0 sampai 1, seberapa yakin ini memang papan jual properti dan nomornya terbaca benar.
-
-Balas HANYA JSON valid tanpa teks lain dengan bentuk:
-{"hasil":[{"foto":1,"papan":[{"tipe_properti":"rumah","telepon":["081234567890"],"penjual":"kemungkinan_pemilik","nama_agen":"","teks":"DIJUAL RUMAH ...","yakin":0.9}]}]}
-Sertakan semua foto dalam "hasil". Jika tidak ada papan jual di foto itu, isi "papan": [].
-"""
-
-log = logging.getLogger("papan")
-STOP = False
-
-
-# ------------------------------------------------------------------ util dasar
-def init_log():
-    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-    log.setLevel(logging.INFO)
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
-    fh = RotatingFileHandler(LOG_PATH, maxBytes=1000000, backupCount=3, encoding="utf-8")
-    fh.setFormatter(fmt)
-    log.addHandler(fh)
-    if sys.stdout.isatty():
-        sh = logging.StreamHandler()
-        sh.setFormatter(fmt)
-        log.addHandler(sh)
-
-
-def load_conf():
-    c = dict(DEFAULTS)
-    if os.path.exists(CONF):
-        with open(CONF, encoding="utf-8") as f:
-            for ln in f:
-                ln = ln.strip()
-                if not ln or ln.startswith("#") or "=" not in ln:
-                    continue
-                k, v = ln.split("=", 1)
-                c[k.strip()] = v.strip().strip('"').strip("'")
-    return c
-
-
-def set_conf(k, v):
-    lines, found = [], False
-    if os.path.exists(CONF):
-        with open(CONF, encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    for i, ln in enumerate(lines):
-        if ln.strip().startswith(k + "="):
-            lines[i] = "%s=%s" % (k, v)
-            found = True
-    if not found:
-        lines.append("%s=%s" % (k, v))
-    tmp = CONF + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, CONF)
-
-
-def db():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.executescript("""
-    CREATE TABLE IF NOT EXISTS diproses(id TEXT PRIMARY KEY, waktu TEXT);
-    CREATE TABLE IF NOT EXISTS temuan(
-        id TEXT, no INTEGER, captured_at INTEGER, lat REAL, lon REAL,
-        tipe TEXT, telepon TEXT, penjual TEXT, agen TEXT, teks TEXT,
-        yakin REAL, foto TEXT, PRIMARY KEY(id, no));
-    """)
+# 1) migrasi tabel: kolom dilaporkan (baris lama otomatis = 1 = sudah dilaporkan)
+EDITS.append((
+r'''    if "tujuan" not in kolom:
+        con.execute("ALTER TABLE temuan ADD COLUMN tujuan TEXT DEFAULT 'dijual'")
+        con.commit()
     return con
+''',
+r'''    if "tujuan" not in kolom:
+        con.execute("ALTER TABLE temuan ADD COLUMN tujuan TEXT DEFAULT 'dijual'")
+        con.commit()
+    if "dilaporkan" not in kolom:
+        # data lama dianggap sudah pernah masuk Excel (DEFAULT 1); temuan baru diberi 0 saat disimpan
+        con.execute("ALTER TABLE temuan ADD COLUMN dilaporkan INTEGER DEFAULT 1")
+        con.commit()
+    return con
+'''))
 
-
-def jarak_m(lat1, lon1, lat2, lon2):
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * 6371000.0 * math.asin(math.sqrt(a))
-
-
-def to_ms(v):
-    if isinstance(v, (int, float)):
-        return int(v)
-    try:
-        return int(datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp() * 1000)
-    except Exception:
-        return 0
-
-
-def norm_hp(s):
-    d = re.sub(r"\D", "", str(s))
-    if d.startswith("0062"):
-        d = d[2:]
-    if d.startswith("62"):
-        d = "0" + d[2:]
-    elif d.startswith("8"):
-        d = "0" + d
-    return d if (d.startswith("0") and 9 <= len(d) <= 14) else ""
-
-
-def fmt_wib(ms):
-    return datetime.fromtimestamp(ms / 1000.0, tz=WIB).strftime("%Y-%m-%d")
-
-
-# ------------------------------------------------------------------ Mapillary
-def mapi_get(token, bbox, start_iso, limit=2000):
-    params = {"fields": MAPI_FIELDS, "limit": limit,
-              "bbox": ",".join("%.6f" % x for x in bbox)}
-    if start_iso:
-        params["start_captured_at"] = start_iso
-    headers = {"Authorization": "OAuth " + token}
-    for attempt in range(5):
-        try:
-            r = requests.get(MAPI_URL, params=params, headers=headers, timeout=60)
-        except requests.RequestException as e:
-            log.warning("Koneksi Mapillary gagal (%s), ulang...", e)
-            time.sleep(5 * (attempt + 1))
-            continue
-        if r.status_code == 200:
-            return r.json().get("data", [])
-        if r.status_code in (401, 403):
-            raise SystemExit("Token Mapillary ditolak (HTTP %d). Cek token: cari-papan setup" % r.status_code)
-        if r.status_code == 400 and "start_captured_at" in params:
-            params.pop("start_captured_at")
-            continue
-        if r.status_code in (429, 500, 502, 503, 504):
-            time.sleep(10 * (attempt + 1))
-            continue
-        log.warning("Mapillary HTTP %d: %s", r.status_code, r.text[:150])
-        return None
-    return None
-
-
-def kumpulkan(token, lat, lon, radius, start_iso):
-    dlat = radius / 111320.0
-    dlon = radius / (111320.0 * math.cos(math.radians(lat)))
-    south, north, west, east = lat - dlat, lat + dlat, lon - dlon, lon + dlon
-    step = 0.004
-    stack = []
-    y = south
-    while y < north:
-        x = west
-        while x < east:
-            stack.append((x, y, min(x + step, east), min(y + step, north)))
-            x += step
-        y += step
-    log.info("Area dibagi %d kotak", len(stack))
-    hasil = {}
-    while stack and not STOP:
-        w, s, e, n = stack.pop()
-        data = mapi_get(token, (w, s, e, n), start_iso)
-        if (data is None or len(data) >= 2000) and (e - w) > 0.0006:
-            mx, my = (w + e) / 2, (s + n) / 2
-            stack += [(w, s, mx, my), (mx, s, e, my), (w, my, mx, n), (mx, my, e, n)]
-            continue
-        for d in data or []:
-            hasil[d["id"]] = d
-        time.sleep(0.3)
-    return list(hasil.values())
-
-
-def tipiskan(items, spasi):
-    """Satu foto per sel ~spasi meter per arah hadap (foto terbaru diprioritaskan)."""
-    items = sorted(items, key=lambda d: d["_ms"], reverse=True)
-    pakai, hasil = set(), []
-    for d in items:
-        lon, lat = d["geometry"]["coordinates"]
-        gy = int(lat * 111320.0 / spasi)
-        gx = int(lon * 111320.0 * math.cos(math.radians(lat)) / spasi)
-        ca = d.get("compass_angle")
-        arah = 0 if ca is None else int(((ca + 90) % 360) // 180)
-        key = (gx, gy, arah)
-        if key in pakai:
-            continue
-        pakai.add(key)
-        hasil.append(d)
-    return hasil
-
-
-# ------------------------------------------------------------------ Gemini
-class KuotaHabis(Exception):
-    pass
-
-
-class Gemini:
-    def __init__(self, keys, model):
-        self.keys, self.model = keys, model
-        self.idx = 0
-        self.tunggu = {i: 0.0 for i in range(len(keys))}
-        self.mati = set()
-
-    def _pilih(self):
-        n, now = len(self.keys), time.time()
-        for k in range(n):
-            i = (self.idx + k) % n
-            if i in self.mati:
-                continue
-            if self.tunggu[i] <= now:
-                self.idx = i
-                return i, 0
-        sisa = [self.tunggu[i] - now for i in range(n) if i not in self.mati]
-        if not sisa:
-            raise KuotaHabis("Semua API key Gemini ditolak (tidak valid).")
-        return None, min(sisa)
-
-    def panggil(self, parts):
-        body = {"contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
-        url = GEM_URL.format(model=self.model)
-        for _ in range(60):
-            i, tunggu = self._pilih()
-            if i is None:
-                if tunggu > 150:
-                    raise KuotaHabis("Semua key kena batas kuota, coba lagi sekitar %d menit lagi." % (int(tunggu / 60) + 1))
-                log.info("Semua key sedang jeda, tunggu %d detik", int(tunggu) + 1)
-                time.sleep(tunggu + 1)
-                continue
-            try:
-                r = requests.post(url, json=body, timeout=120,
-                                  headers={"x-goog-api-key": self.keys[i], "Content-Type": "application/json"})
-            except requests.RequestException as e:
-                log.warning("Koneksi Gemini gagal: %s", e)
-                time.sleep(8)
-                continue
-            if r.status_code == 200:
-                try:
-                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                except Exception:
-                    return None
-            if r.status_code == 429:
-                harian = "PerDay" in r.text
-                self.tunggu[i] = time.time() + (3 * 3600 if harian else 65)
-                log.warning("Key #%d kena batas kuota (%s), pindah key", i + 1, "harian" if harian else "per menit")
-                self.idx = (i + 1) % len(self.keys)
-                continue
-            if r.status_code in (401, 403) or (r.status_code == 400 and "API key" in r.text):
-                self.mati.add(i)
-                log.error("Key #%d ditolak (HTTP %d)", i + 1, r.status_code)
-                continue
-            if r.status_code >= 500:
-                time.sleep(10)
-                continue
-            log.warning("Gemini HTTP %d: %s", r.status_code, r.text[:200])
-            return None
-        raise KuotaHabis("Terlalu banyak percobaan gagal ke Gemini.")
-
-
-def parse_json(t):
-    t = (t or "").strip()
-    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
-    try:
-        return json.loads(t)
-    except Exception:
-        m = re.search(r"\{.*\}", t, re.S)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except Exception:
-                return None
-    return None
-
-
-def unduh(url):
-    for _ in range(3):
-        try:
-            r = requests.get(url, timeout=30)
-            if r.status_code == 200 and len(r.content) > 2000:
-                return r.content
-        except requests.RequestException:
-            pass
-        time.sleep(2)
-    return None
-
-
-def proses_batch(con, gem, batch):
-    gambar = []
-    for d in batch:
-        b = unduh(d["thumb_1024_url"])
-        if b:
-            gambar.append((d, b))
-    if not gambar:
-        return 0, 0
-    parts = [{"text": PROMPT.replace("{N}", str(len(gambar)))}]
-    for k, (d, b) in enumerate(gambar, 1):
-        parts.append({"text": "FOTO %d" % k})
-        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(b).decode()}})
-    data = parse_json(gem.panggil(parts))
-    if not data or "hasil" not in data:
-        log.warning("Jawaban Gemini tidak terbaca, batch dilewati (dicoba lagi di run berikutnya)")
-        return 0, 0
-    peta = {}
-    for h in data.get("hasil", []):
-        try:
-            peta[int(h.get("foto"))] = h.get("papan") or []
-        except Exception:
-            continue
-    selesai, temuan = 0, 0
-    for k, (d, b) in enumerate(gambar, 1):
-        if k not in peta:
-            continue
-        lon, lat = d["geometry"]["coordinates"]
-        foto_path = ""
-        for n, p in enumerate(peta[k]):
-            if not isinstance(p, dict):
-                continue
-            tel = p.get("telepon") or []
-            if isinstance(tel, str):
-                tel = [tel]
-            hp = [x for x in (norm_hp(t) for t in tel) if x]
-            teks = str(p.get("teks") or "")[:300]
-            if not hp and not teks:
-                continue
-            pj = p.get("penjual")
-            if pj not in ("pemilik", "kemungkinan_pemilik", "agen"):
-                pj = "kemungkinan_pemilik"
-            if not foto_path:
-                foto_path = "%s/%s.jpg" % (BUKTI, d["id"])
-                with open(foto_path, "wb") as f:
-                    f.write(b)
-            try:
-                yakin = float(p.get("yakin") or 0)
-            except Exception:
-                yakin = 0.0
-            con.execute("INSERT OR REPLACE INTO temuan VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+# 2) simpan temuan baru dengan dilaporkan=0 (jika baris sama ditemukan ulang, status lama dipertahankan)
+EDITS.append((
+r'''            con.execute("INSERT OR REPLACE INTO temuan(id,no,captured_at,lat,lon,tipe,telepon,penjual,agen,teks,yakin,foto,tujuan) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (d["id"], n, d["_ms"], lat, lon, str(p.get("tipe_properti") or "lainnya"),
-                         ", ".join(hp), pj, str(p.get("nama_agen") or ""), teks, yakin, foto_path))
-            temuan += 1
-        con.execute("INSERT OR IGNORE INTO diproses VALUES(?,?)", (d["id"], datetime.now(WIB).isoformat()))
-        selesai += 1
-    con.commit()
-    return selesai, temuan
+                         ", ".join(hp), pj, str(p.get("nama_agen") or ""), teks, yakin, foto_path, tj))
+''',
+r'''            _lama = con.execute("SELECT dilaporkan FROM temuan WHERE id=? AND no=?", (d["id"], n)).fetchone()
+            sudah_lapor = _lama[0] if (_lama and _lama[0] is not None) else 0
+            con.execute("INSERT OR REPLACE INTO temuan(id,no,captured_at,lat,lon,tipe,telepon,penjual,agen,teks,yakin,foto,tujuan,dilaporkan) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (d["id"], n, d["_ms"], lat, lon, str(p.get("tipe_properti") or "lainnya"),
+                         ", ".join(hp), pj, str(p.get("nama_agen") or ""), teks, yakin, foto_path, tj, sudah_lapor))
+'''))
 
+# 3a) buat_excel: parameter semua_data
+EDITS.append((
+r'''def buat_excel(con):
+''',
+r'''def buat_excel(con, semua_data=False):
+'''))
 
-# ------------------------------------------------------------------ Excel & kirim
-def buat_excel(con):
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
-    try:
-        from PIL import Image as PILImage
-        from openpyxl.drawing.image import Image as XLImage
-        ada_pil = True
-    except Exception:
-        ada_pil = False
-
-    rows = con.execute("SELECT id,no,captured_at,lat,lon,tipe,telepon,penjual,agen,teks,yakin,foto "
-                       "FROM temuan ORDER BY captured_at DESC").fetchall()
+# 3b) buat_excel: hanya temuan yang belum dilaporkan + buang duplikat dari yang sudah pernah dilaporkan
+EDITS.append((
+r'''    rows = con.execute("SELECT id,no,captured_at,lat,lon,tipe,telepon,penjual,agen,teks,yakin,foto,"
+                       "COALESCE(tujuan,'dijual') FROM temuan ORDER BY captured_at DESC").fetchall()
     if not rows:
         return None, 0, 0
     gabung = {}
-    for (id_, no, cap, lat, lon, tipe, tel, pj, agen, teks, yakin, foto) in rows:
+    for (id_, no, cap, lat, lon, tipe, tel, pj, agen, teks, yakin, foto, tj) in rows:
         first = tel.split(",")[0].strip() if tel else ""
-        key = (first, round(lat, 3), round(lon, 3)) if first else ("", round(lat, 4), round(lon, 4), tipe)
+        key = (first, round(lat, 3), round(lon, 3)) if first else ("", round(lat, 4), round(lon, 4), tipe, tj)
         if key in gabung:
-            gabung[key]["n"] += 1
+''',
+r'''    rows = con.execute("SELECT id,no,captured_at,lat,lon,tipe,telepon,penjual,agen,teks,yakin,foto,"
+                       "COALESCE(tujuan,'dijual'),COALESCE(dilaporkan,1) FROM temuan ORDER BY captured_at DESC").fetchall()
+    if not rows:
+        return None, 0, 0
+    gabung = {}
+    kunci_lama = set()
+    for (id_, no, cap, lat, lon, tipe, tel, pj, agen, teks, yakin, foto, tj, lapor) in rows:
+        first = tel.split(",")[0].strip() if tel else ""
+        key = (first, round(lat, 3), round(lon, 3)) if first else ("", round(lat, 4), round(lon, 4), tipe, tj)
+        if lapor and not semua_data:
+            kunci_lama.add(key)  # papan ini sudah pernah masuk Excel sebelumnya
             continue
-        gabung[key] = dict(id=id_, cap=cap, lat=lat, lon=lon, tipe=tipe, tel=tel, pj=pj,
-                           agen=agen, teks=teks, foto=foto, n=1)
-    semua = list(gabung.values())
+        if key in gabung:
+'''))
+
+# 3c) buat_excel: buang papan yang sudah pernah dilaporkan, berhenti bila tidak ada yang baru
+EDITS.append((
+r'''    semua = list(gabung.values())
     urut = {"pemilik": 0, "kemungkinan_pemilik": 1, "agen": 2}
-    semua.sort(key=lambda d: (urut.get(d["pj"], 1), -d["cap"]))
-    pemilik = [d for d in semua if d["pj"] != "agen"]
-    agen = [d for d in semua if d["pj"] == "agen"]
+''',
+r'''    for k in kunci_lama:
+        gabung.pop(k, None)
+    semua = list(gabung.values())
+    if not semua:
+        return None, 0, 0
+    urut = {"pemilik": 0, "kemungkinan_pemilik": 1, "agen": 2}
+'''))
 
-    wb = Workbook()
-    head_fill = PatternFill("solid", fgColor="1F4E78")
-    link_font = Font(color="0563C1", underline="single")
-    keep = []
-    kolom = ["No", "Status", "Tipe", "Nomor HP", "WhatsApp", "Teks Papan", "Nama Agen", "Tanggal Foto",
-             "Terlihat di (foto)", "Google Maps", "Mapillary", "Foto", "Follow-up", "Catatan"]
-    lebar = [5, 20, 11, 17, 14, 45, 20, 13, 10, 14, 12, 30, 14, 30]
-
-    def isi(ws, data):
-        ws.append(kolom)
-        for i, h in enumerate(ws[1], 1):
-            h.font = Font(bold=True, color="FFFFFF")
-            h.fill = head_fill
-            h.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-            ws.column_dimensions[h.column_letter].width = lebar[i - 1]
-        ws.freeze_panes = "A2"
-        for no, d in enumerate(data, 1):
-            r = no + 1
-            hp = d["tel"].split(",")[0].strip() if d["tel"] else ""
-            ws.append([no, d["pj"].replace("_", " "), d["tipe"], d["tel"], "", d["teks"], d["agen"],
-                       fmt_wib(d["cap"]), d["n"], "", "", "", "", ""])
-            if hp:
-                c = ws.cell(row=r, column=5, value="Chat WA")
-                c.hyperlink = "https://wa.me/62" + hp[1:]
-                c.font = link_font
-            c = ws.cell(row=r, column=10, value="Buka peta")
-            c.hyperlink = "https://www.google.com/maps?q=%.6f,%.6f" % (d["lat"], d["lon"])
-            c.font = link_font
-            c = ws.cell(row=r, column=11, value="Buka foto")
-            c.hyperlink = "https://www.mapillary.com/app/?pKey=%s&focus=photo" % d["id"]
-            c.font = link_font
-            for col in (6, 12):
-                ws.cell(row=r, column=col).alignment = Alignment(wrap_text=True, vertical="top")
-            if ada_pil and d["foto"] and os.path.exists(d["foto"]) and no <= 300:
-                try:
-                    im = PILImage.open(d["foto"])
-                    im.thumbnail((200, 150))
-                    bio = io.BytesIO()
-                    im.convert("RGB").save(bio, "JPEG", quality=70)
-                    bio.seek(0)
-                    keep.append(bio)
-                    ws.add_image(XLImage(bio), "L%d" % r)
-                    ws.row_dimensions[r].height = 115
-                except Exception:
-                    pass
-
-    ws1 = wb.active
-    ws1.title = "Pemilik"
-    isi(ws1, pemilik)
-    ws2 = wb.create_sheet("Agen")
-    isi(ws2, agen)
-
-    os.makedirs(HASIL, exist_ok=True)
-    path = "%s/papan_dijual_%s.xlsx" % (HASIL, datetime.now(WIB).strftime("%Y%m%d_%H%M"))
+# 3d) nama file + tandai sudah dilaporkan setelah Excel tersimpan
+EDITS.append((
+r'''    path = "%s/papan_dijual_%s.xlsx" % (HASIL, datetime.now(WIB).strftime("%Y%m%d_%H%M"))
     wb.save(path)
-    # simpan maksimal 10 Excel terakhir agar disk tidak penuh
-    xs = sorted(f for f in os.listdir(HASIL) if f.endswith(".xlsx"))
-    for f in xs[:-10]:
-        try:
-            os.remove(os.path.join(HASIL, f))
-        except OSError:
-            pass
-    return path, len(pemilik), len(agen)
+''',
+r'''    dasar = "%s/papan_dijual_%s%s" % (HASIL, datetime.now(WIB).strftime("%Y%m%d_%H%M"),
+                                      "_semua" if semua_data else "")
+    path, urut_file = dasar + ".xlsx", 2
+    while os.path.exists(path):  # file berisi data baru saja, jangan sampai menimpa file semenit yang sama
+        path = "%s_%d.xlsx" % (dasar, urut_file)
+        urut_file += 1
+    wb.save(path)
+    if not semua_data:
+        # semua temuan yang belum dilaporkan sekarang sudah tercakup (di file ini atau file sebelumnya)
+        con.execute("UPDATE temuan SET dilaporkan=1 WHERE COALESCE(dilaporkan,1)=0")
+        con.commit()
+'''))
 
-
-def kirim(path, c):
-    host, user, tdir = c["TARGET_HOST"], c["TARGET_USER"], c["TARGET_DIR"]
-    if not host:
-        return False
-    ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
-    tujuan = "%s@%s" % (user, host)
-    try:
-        subprocess.run(["ssh"] + ssh_opts + [tujuan, "mkdir -p '%s/papan-dijual-bukti'" % tdir],
-                       check=True, timeout=60, capture_output=True)
-        subprocess.run(["rsync", "-a", "-e", "ssh " + " ".join(ssh_opts), path, "%s:%s/" % (tujuan, tdir)],
-                       check=True, timeout=300, capture_output=True)
-        subprocess.run(["rsync", "-a", "-e", "ssh " + " ".join(ssh_opts), BUKTI + "/",
-                        "%s:%s/papan-dijual-bukti/" % (tujuan, tdir)],
-                       check=True, timeout=600, capture_output=True)
-        return True
-    except Exception as e:
-        log.warning("rsync gagal (%s), coba scp untuk file Excel saja...", e)
-    try:
-        subprocess.run(["scp"] + ssh_opts + [path, "%s:%s/" % (tujuan, tdir)],
-                       check=True, timeout=300, capture_output=True)
-        return True
-    except Exception as e:
-        log.warning("Kirim ke %s gagal: %s. File tetap aman di %s", host, e, HASIL)
-        return False
-
-
-def selesaikan_excel(con, c):
+# 4) selesaikan_excel
+EDITS.append((
+r'''def selesaikan_excel(con, c):
     path, n_p, n_a = buat_excel(con)
     if not path:
         log.info("Belum ada temuan papan jual, Excel belum dibuat.")
         return
-    log.info("Excel: %s (pemilik/kemungkinan pemilik: %d, agen: %d)", path, n_p, n_a)
-    if kirim(path, c):
-        log.info("Terkirim ke %s:%s", c["TARGET_HOST"], c["TARGET_DIR"])
-
-
-# ------------------------------------------------------------------ perintah
-def _stop(sig, frm):
-    global STOP
-    STOP = True
-    log.info("Perintah berhenti diterima, menyelesaikan batch terakhir...")
-
-
-def cmd_mulai(a):
-    c = load_conf()
-    token = c["MAPILLARY_TOKEN"]
-    keys = [k.strip() for k in c["GEMINI_KEYS"].split(",") if k.strip()]
-    if not token or not keys:
-        log.error("Token Mapillary / API key Gemini belum diisi. Jalankan: cari-papan setup")
-        return 1
-    if datetime.now().year < 2025:
-        log.error("Jam sistem belum benar (%s). Sinkronkan jam dulu.", datetime.now())
-        return 1
-    try:
-        lat = float(a.lat if a.lat is not None else c["AREA_LAT"])
-        lon = float(a.lon if a.lon is not None else c["AREA_LON"])
-        radius = float(a.radius if a.radius is not None else c["AREA_RADIUS_M"])
-        bulan = int(a.bulan if a.bulan is not None else c["MAX_BULAN"])
-        maks = int(a.maks if a.maks is not None else c["MAX_FOTO_PER_RUN"])
-        spasi = float(c["JARAK_ANTAR_FOTO_M"])
-        per_req = max(1, min(8, int(c["FOTO_PER_REQUEST"])))
-        jeda = float(c["JEDA_DETIK"])
-    except ValueError:
-        log.error("Area belum diisi/ tidak valid. Jalankan: cari-papan setup")
-        return 1
-    if not (-11.5 <= lat <= 6.5 and 94 <= lon <= 142):
-        log.error("Koordinat %.5f,%.5f di luar Indonesia. Perbaiki: cari-papan setup (contoh -6.3897, 106.7394)", lat, lon)
-        return 1
-    if radius > 6000:
-        log.warning("Radius %d m besar sekali, dibatasi 6000 m", radius)
-        radius = 6000
-
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-
-    cutoff = datetime.now(timezone.utc) - timedelta(days=30 * bulan)
-    start_iso = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
-    cutoff_ms = int(cutoff.timestamp() * 1000)
-    log.info("MULAI: pusat %.5f,%.5f radius %d m, foto maks %d bulan terakhir", lat, lon, radius, bulan)
-
-    semua = kumpulkan(token, lat, lon, radius, start_iso)
-    log.info("Foto Mapillary ditemukan: %d", len(semua))
-    valid = []
-    for d in semua:
-        try:
-            if d.get("is_pano") or not d.get("thumb_1024_url"):
-                continue
-            d["_ms"] = to_ms(d["captured_at"])
-            if d["_ms"] < cutoff_ms:
-                continue
-            lo, la = d["geometry"]["coordinates"]
-            if jarak_m(lat, lon, la, lo) > radius:
-                continue
-        except Exception:
-            continue
-        valid.append(d)
-    tipis = tipiskan(valid, spasi)
-    con = db()
-    sudah = {r[0] for r in con.execute("SELECT id FROM diproses")}
-    antre = [d for d in tipis if d["id"] not in sudah]
-    log.info("Setelah disaring: %d foto unik, %d belum diproses", len(tipis), len(antre))
-    if not antre:
-        log.info("Tidak ada foto baru. Coba radius lebih luas atau cari-papan ulang.")
-        selesaikan_excel(con, c)
-        return 0
-    sisa_total = max(0, len(antre) - maks)
-    antre = antre[:maks]
-
-    gem = Gemini(keys, c["GEMINI_MODEL"])
-    n_foto = n_temuan = 0
-    try:
-        for i in range(0, len(antre), per_req):
-            if STOP:
-                break
-            s, t = proses_batch(con, gem, antre[i:i + per_req])
-            n_foto += s
-            n_temuan += t
-            if (i // per_req) % 5 == 0:
-                log.info("Progres %d/%d foto, temuan %d", min(i + per_req, len(antre)), len(antre), n_temuan)
-            time.sleep(jeda)
-    except KuotaHabis as e:
-        log.warning("BERHENTI: %s Progres tersimpan, lanjutkan nanti dengan: cari-papan mulai", e)
-
-    log.info("Selesai run: %d foto dibaca, %d papan ditemukan, sisa antre %d",
-             n_foto, n_temuan, sisa_total + max(0, len(antre) - n_foto))
-    selesaikan_excel(con, c)
-    return 0
-
-
-def cmd_excel(a):
-    selesaikan_excel(db(), load_conf())
-    return 0
-
-
-def cmd_ulang(a):
-    con = db()
-    con.execute("DELETE FROM diproses")
-    con.commit()
-    print("Riwayat foto yang sudah diproses dihapus. Temuan lama tetap tersimpan.")
-    return 0
-
-
-def cmd_status(a):
-    con = db()
-    n1 = con.execute("SELECT COUNT(*) FROM diproses").fetchone()[0]
-    n2 = con.execute("SELECT COUNT(*) FROM temuan").fetchone()[0]
-    print("Foto sudah diproses : %d" % n1)
-    print("Papan ditemukan     : %d (sebelum digabung duplikat)" % n2)
-    if os.path.isdir(HASIL):
-        xs = sorted(f for f in os.listdir(HASIL) if f.endswith(".xlsx"))
-        print("Excel terakhir      : %s" % (xs[-1] if xs else "-"))
-    return 0
-
-
-def cmd_tes(a):
-    c = load_conf()
-    ok_all = True
-    token = c["MAPILLARY_TOKEN"]
-    if not token:
-        print("[X] Token Mapillary belum diisi")
-        ok_all = False
-    else:
-        try:
-            r = requests.get(MAPI_URL, timeout=30, headers={"Authorization": "OAuth " + token},
-                             params={"fields": "id", "limit": 1, "bbox": "106.7390,-6.3900,106.7400,-6.3890"})
-            if r.status_code == 200:
-                print("[OK] Mapillary: token valid")
-            else:
-                print("[X] Mapillary HTTP %d: %s" % (r.status_code, r.text[:120]))
-                ok_all = False
-        except requests.RequestException as e:
-            print("[X] Mapillary tidak terjangkau: %s" % e)
-            ok_all = False
-    keys = [k.strip() for k in c["GEMINI_KEYS"].split(",") if k.strip()]
-    if not keys:
-        print("[X] API key Gemini belum diisi")
-        ok_all = False
-    for i, k in enumerate(keys, 1):
-        try:
-            r = requests.post(GEM_URL.format(model=c["GEMINI_MODEL"]), timeout=60,
-                              headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                              json={"contents": [{"parts": [{"text": "Balas satu kata: OK"}]}]})
-            if r.status_code == 200:
-                print("[OK] Gemini key #%d berfungsi (model %s)" % (i, c["GEMINI_MODEL"]))
-            elif r.status_code == 429:
-                print("[!] Gemini key #%d valid tapi kena batas kuota" % i)
-            else:
-                print("[X] Gemini key #%d HTTP %d: %s" % (i, r.status_code, r.text[:120]))
-                ok_all = False
-        except requests.RequestException as e:
-            print("[X] Gemini key #%d: %s" % (i, e))
-            ok_all = False
-    h = c["TARGET_HOST"]
-    if h:
-        res = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                              "-o", "StrictHostKeyChecking=accept-new", "%s@%s" % (c["TARGET_USER"], h),
-                              "test -d '%s'" % c["TARGET_DIR"]], capture_output=True)
-        if res.returncode == 0:
-            print("[OK] Folder tujuan %s:%s bisa diakses" % (h, c["TARGET_DIR"]))
+''',
+r'''def selesaikan_excel(con, c, semua_data=False):
+    path, n_p, n_a = buat_excel(con, semua_data)
+    if not path:
+        if semua_data:
+            log.info("Belum ada temuan papan jual, Excel belum dibuat.")
         else:
-            print("[!] Folder tujuan %s belum bisa diakses lewat SSH (hasil tetap disimpan lokal di %s)" % (h, HASIL))
-    return 0 if ok_all else 1
+            log.info("Tidak ada temuan baru, Excel tidak dibuat.")
+        return
+'''))
 
-
-def parse_koordinat(s):
-    """Terima desimal (-6.3897, 106.7394) atau DMS (6°23'22.8"S 106°44'21.8"E)."""
-    s = s.strip().replace(",", " ") if "°" in s else s.strip()
-    if "°" in s:
-        pola = r"(\d+(?:\.\d+)?)\s*[°º]\s*(?:(\d+(?:\.\d+)?)\s*['′’]\s*)?(?:(\d+(?:\.\d+)?)\s*(?:\"|″|”|''|′′)\s*)?([NSEWnsew])"
-        hasil = re.findall(pola, s)
-        if len(hasil) >= 2:
-            nilai = {}
-            for d, m, dt, h in hasil[:2]:
-                v = float(d) + float(m or 0) / 60.0 + float(dt or 0) / 3600.0
-                h = h.upper()
-                if h in ("S", "W"):
-                    v = -v
-                nilai[h] = v
-            lat = nilai.get("S", nilai.get("N"))
-            lon = nilai.get("E", nilai.get("W"))
-            if lat is not None and lon is not None:
-                return lat, lon
-        return None
-    m = re.findall(r"-?\d+(?:\.\d+)?", s)
-    if len(m) >= 2:
-        return float(m[0]), float(m[1])
-    return None
-
-
-def _tanya(label, default=""):
-    s = input("%s%s: " % (label, " [%s]" % default if default else "")).strip()
-    return s or default
-
-
-def cmd_setup(a):
-    c = load_conf()
-    print("\n=== SETUP CARI PAPAN === (Enter = pakai nilai yang sudah ada)\n")
-    print("Token Mapillary: dashboard developers Mapillary > Register application > salin 'Client Token' (diawali MLY|).")
-    t = input("Token Mapillary%s: " % (" (tersimpan)" if c["MAPILLARY_TOKEN"] else "")).strip()
-    if t:
-        set_conf("MAPILLARY_TOKEN", t)
-    print("\nAPI key Gemini: boleh banyak, pisahkan dengan koma (akan bergantian otomatis).")
-    g = input("API key Gemini%s: " % (" (tersimpan)" if c["GEMINI_KEYS"] else "")).strip()
-    if g:
-        set_conf("GEMINI_KEYS", ",".join(x.strip() for x in g.split(",") if x.strip()))
-    cur = ("%s, %s" % (c["AREA_LAT"], c["AREA_LON"])) if c["AREA_LAT"] else ""
-    s = _tanya("\nKoordinat pusat area (tempel dari Google Maps, contoh -6.3897, 106.7394)", cur)
-    kor = parse_koordinat(s) if s else None
-    if kor:
-        lat, lon = kor
-        if lat > 0 and 95 <= lon <= 141:
-            if _tanya("Latitude positif berarti utara khatulistiwa. Depok/Bogor seharusnya negatif. Jadikan negatif? (y/n)", "y").lower().startswith("y"):
-                lat = -lat
-        if -11.5 <= lat <= 6.5 and 94 <= lon <= 142:
-            set_conf("AREA_LAT", "%.6f" % lat)
-            set_conf("AREA_LON", "%.6f" % lon)
-            print("Area diset ke %.6f, %.6f" % (lat, lon))
-        else:
-            print("Koordinat %.4f, %.4f di luar Indonesia, TIDAK disimpan. Contoh benar: -6.3897, 106.7394" % (lat, lon))
-    elif s:
-        print("Koordinat tidak dikenali, dilewati. Contoh benar: -6.3897, 106.7394")
-    r = _tanya("Radius area (meter, disarankan 1000-2000)", c["AREA_RADIUS_M"])
-    if r.isdigit():
-        set_conf("AREA_RADIUS_M", r)
-    b = _tanya("Umur foto maksimal (bulan)", c["MAX_BULAN"])
-    if b.isdigit():
-        set_conf("MAX_BULAN", b)
-    print("\nTersimpan di %s" % CONF)
-    if _tanya("Jalankan tes koneksi sekarang? (y/n)", "y").lower().startswith("y"):
-        print()
-        cmd_tes(a)
+# 5) "iklan excel" = rekap semua data
+EDITS.append((
+r'''    selesaikan_excel(db(), load_conf())
     return 0
+''',
+r'''    selesaikan_excel(db(), load_conf(), semua_data=True)
+    return 0
+'''))
 
+# 6) status: tampilkan jumlah temuan yang belum masuk Excel
+EDITS.append((
+r'''    print("Papan ditemukan     : %d (sebelum digabung duplikat)" % n2)
+''',
+r'''    print("Papan ditemukan     : %d (sebelum digabung duplikat)" % n2)
+    n3 = con.execute("SELECT COUNT(*) FROM temuan WHERE COALESCE(dilaporkan,1)=0").fetchone()[0]
+    print("Belum masuk Excel   : %d" % n3)
+'''))
 
-def main():
-    init_log()
-    ap = argparse.ArgumentParser(prog="cari-papan")
-    sub = ap.add_subparsers(dest="cmd")
-    pm = sub.add_parser("mulai")
-    pm.add_argument("--lat", type=float)
-    pm.add_argument("--lon", type=float)
-    pm.add_argument("--radius", type=float)
-    pm.add_argument("--bulan", type=int)
-    pm.add_argument("--maks", type=int)
-    for n in ("setup", "tes", "status", "excel", "ulang"):
-        sub.add_parser(n)
-    a = ap.parse_args()
-    fn = {"mulai": cmd_mulai, "setup": cmd_setup, "tes": cmd_tes, "status": cmd_status,
-          "excel": cmd_excel, "ulang": cmd_ulang}.get(a.cmd)
-    if not fn:
-        ap.print_help()
-        return 0
-    return fn(a) or 0
+# terapkan: semua potongan harus cocok persis satu kali, kalau tidak -> tidak ada yang ditulis
+for i, (old, new) in enumerate(EDITS, 1):
+    n = src.count(old)
+    if n != 1:
+        sys.exit("Potongan #%d ditemukan %d kali (harus 1). File berbeda dari versi 2026-12-03, patch dibatalkan." % (i, n))
+    src = src.replace(old, new)
 
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except SystemExit:
-        raise
-    except KeyboardInterrupt:
-        sys.exit(130)
-    except Exception:
-        log.exception("Error tak terduga")
-        sys.exit(1)
+tmp = path + ".patch2.tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write(src)
+import os
+os.replace(tmp, path)
+print("%d potongan kode diterapkan" % len(EDITS))
 PYEOF
-chmod 700 "$APP/cari_papan.py"
+RC=$?
 
-if ! python3 -m py_compile "$APP/cari_papan.py" 2>/dev/null; then
-  [ -f "$APP/cari_papan.py.bak" ] && cp -f "$APP/cari_papan.py.bak" "$APP/cari_papan.py"
-  fail "Program utama gagal diperiksa (syntax). Versi lama dikembalikan bila ada."
+if [ $RC -ne 0 ]; then
+  cp -f "$PYF.bak-patch2" "$PYF"
+  fail "Patch gagal diterapkan, program lama dikembalikan."
+fi
+
+if ! python3 -m py_compile "$PYF" 2>/dev/null; then
+  cp -f "$PYF.bak-patch2" "$PYF"
+  fail "Hasil patch gagal cek syntax, program lama dikembalikan."
 fi
 rm -rf "$APP/__pycache__"
-ok "Program utama siap"
+chmod 700 "$PYF"
+echo "2026-12-03 (termasuk patch-iklan-1, patch-iklan-2)" > "$APP/VERSION"
+ok "Program ter-patch"
 
-# ---------- 5. Perintah cari-papan ----------
-info "Memasang perintah cari-papan..."
-cat > "$BIN" <<'SHEOF'
-#!/bin/bash
-APP="/opt/cari-papan"
-LOCK="$APP/data/run.lock"
-PY="python3 $APP/cari_papan.py"
-mkdir -p "$APP/data" "$APP/log"
+# memicu migrasi tabel sekaligus menampilkan ringkasan
+info "Migrasi database (data lama ditandai 'sudah dilaporkan')..."
+python3 "$PYF" status || warn "Perintah status bermasalah, cek: iklan status"
 
-jalan() { ! flock -n "$LOCK" true 2>/dev/null; }
-
-case "${1:-}" in
-  mulai)
-    shift
-    if jalan; then echo "Proses masih berjalan. Lihat: cari-papan log"; exit 1; fi
-    nohup flock -n "$LOCK" nice -n 10 ionice -c3 python3 "$APP/cari_papan.py" mulai "$@" \
-      >> "$APP/log/cari-papan.log" 2>&1 &
-    sleep 1
-    echo "Berjalan di latar belakang (aman walau SSH ditutup)."
-    echo "Pantau   : cari-papan log"
-    echo "Berhenti : cari-papan henti"
-    ;;
-  henti)
-    if jalan; then
-      pkill -TERM -f "^python3 $APP/cari_papan.py mulai" && echo "Perintah berhenti dikirim, selesai setelah batch terakhir."
-    else
-      echo "Tidak ada proses berjalan."
-    fi
-    ;;
-  log)
-    tail -n 40 -f "$APP/log/cari-papan.log"
-    ;;
-  status)
-    if jalan; then echo "Proses      : BERJALAN"; else echo "Proses      : tidak berjalan"; fi
-    $PY status
-    ;;
-  hasil)
-    ls -lh "$APP/hasil" 2>/dev/null
-    ;;
-  edit)
-    ${EDITOR:-nano} "$APP/config.env"
-    ;;
-  setup|tes|excel|ulang)
-    $PY "$@"
-    ;;
-  *)
-    cat <<'BANTU'
-CARI PAPAN DIJUAL
-
-  cari-papan setup    isi token Mapillary, API key Gemini, dan area target
-  cari-papan tes      tes koneksi Mapillary, Gemini, dan folder tujuan
-  cari-papan mulai    mulai pencarian (latar belakang)
-                      opsi: --lat -6.38 --lon 106.74 --radius 1500 --bulan 12 --maks 400
-  cari-papan log      pantau jalannya proses
-  cari-papan status   ringkasan jumlah foto dan temuan
-  cari-papan henti    hentikan dengan rapi
-  cari-papan excel    buat ulang Excel dari semua temuan lalu kirim
-  cari-papan hasil    daftar file Excel
-  cari-papan ulang    lupakan riwayat foto terproses (scan ulang area yang sama)
-  cari-papan edit     edit config.env (jeda, jumlah foto per request, dll)
-BANTU
-    ;;
-esac
-SHEOF
-chmod 755 "$BIN"
-ok "Perintah 'cari-papan' terpasang"
-
-# ---------- 6. Config (tidak menimpa yang sudah ada) ----------
-if [ ! -f "$APP/config.env" ]; then
-  info "Membuat config.env..."
-  cat > "$APP/config.env" <<'CFEOF'
-# Cari Papan Dijual - konfigurasi (jangan dibagikan, berisi API key)
-MAPILLARY_TOKEN=
-GEMINI_KEYS=
-GEMINI_MODEL=gemini-3.5-flash-lite
-AREA_LAT=
-AREA_LON=
-AREA_RADIUS_M=1500
-MAX_BULAN=12
-# jarak minimal antar foto yang dikirim ke AI (meter); makin kecil makin teliti tapi makin boros kuota
-JARAK_ANTAR_FOTO_M=15
-# jumlah foto per satu permintaan Gemini (1-8)
-FOTO_PER_REQUEST=4
-# batas foto per satu kali "mulai"; sisanya dilanjutkan di run berikutnya
-MAX_FOTO_PER_RUN=400
-# jeda antar permintaan (detik), naikkan bila sering kena batas kuota (429)
-JEDA_DETIK=4
-# tujuan hasil (lewat SSH key yang sudah dipasang)
-TARGET_HOST=192.168.18.2
-TARGET_USER=root
-TARGET_DIR=/mnt/External/Downloads/IDM
-CFEOF
-  chmod 600 "$APP/config.env"
-  ok "config.env dibuat"
-else
-  chmod 600 "$APP/config.env"
-  ok "config.env lama dipertahankan"
-fi
-
-# ---------- 7. Selesai ----------
 echo
-echo "=========================================="
-ok "INSTALASI SELESAI"
-echo "=========================================="
+ok "PATCH-IKLAN-2 SELESAI"
 echo
-echo "Langkah berikutnya:"
-echo "  1. cari-papan setup     (token Mapillary, key Gemini, koordinat area)"
-echo "  2. cari-papan tes"
-echo "  3. cari-papan mulai"
-echo "  4. cari-papan log       (pantau)"
+echo "Cara tes:"
+echo "  1. iklan status    -> 'Belum masuk Excel' harus 0 (semua data lama sudah ada di Excel sebelumnya)"
+echo "  2. cari ...        -> jalankan pencarian seperti biasa (area baru / radius lebih luas)"
+echo "  3. Excel yang keluar hanya berisi temuan dari run ini."
+echo "     Kalau tidak ada temuan baru, Excel tidak dibuat (log: 'Tidak ada temuan baru')."
+echo "  4. iklan excel     -> rekap SEMUA data lama + baru (file berakhiran _semua.xlsx)"
 echo
-echo "Hasil Excel : $APP/hasil  (dikirim juga ke 192.168.18.2:/mnt/External/Downloads/IDM)"
-echo "Bantuan     : cari-papan"
-echo
-
-NEED_SETUP=0
-grep -q '^MAPILLARY_TOKEN=.\+' "$APP/config.env" || NEED_SETUP=1
-grep -q '^GEMINI_KEYS=.\+' "$APP/config.env" || NEED_SETUP=1
-if [ "$NEED_SETUP" -eq 1 ] && [ -t 1 ] && (exec </dev/tty) 2>/dev/null; then
-  read -r -p "Isi setup sekarang? (y/n) [y]: " JAWAB </dev/tty
-  case "${JAWAB:-y}" in
-    [Yy]*) "$BIN" setup </dev/tty ;;
-  esac
-fi
+echo "Batalkan patch : cp $PYF.bak-patch2 $PYF"
 exit 0
