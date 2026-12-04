@@ -1,12 +1,16 @@
 #!/bin/bash
 # =============================================================================
 #  CARI PAPAN DIJUAL  -  installer native untuk Armbian HG680P
-#  Alur : foto jalanan Mapillary -> dibaca Gemini -> Excel (pemilik vs agen,
-#         papan dijual dan/atau disewakan)
-#  Lokasi aplikasi : /opt/cari-papan      Perintah : cari-papan
+#  Alur : foto jalanan (Mapillary, opsional KartaView) -> dibaca Gemini -> Excel
+#         (pemilik vs agen, papan dijual dan/atau disewakan)
+#  Lokasi aplikasi : /opt/cari-papan      Perintah : iklan  (singkatan: cari)
 #  Aman dijalankan ulang (config & API key tidak ditimpa).
-#  Versi 2026-12-03 (sudah termasuk patch-iklan-1: HTTP 500 + pengetikan koordinat,
-#                    patch-iklan-2: Excel hanya berisi temuan baru)
+#  Versi 2026-12-04 (sudah termasuk patch-iklan-1: HTTP 500 + pengetikan koordinat,
+#                    patch-iklan-2: Excel hanya berisi temuan baru,
+#                    patch-iklan-3/4: sumber foto KartaView lewat api.kartaview.org)
+#  Catatan KartaView: per Des 2026 server foto mereka tidak terjangkau dan fotonya
+#  lama, jadi bawaannya SUMBER=mapillary. Pilihan KartaView hanya disimpan kalau
+#  suatu saat layanannya pulih.
 # =============================================================================
 set -uo pipefail
 
@@ -82,7 +86,7 @@ info "Menulis program utama..."
 cat > "$APP/cari_papan.py" <<'PYEOF'
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Cari Papan Dijual/Disewa: Mapillary -> Gemini -> Excel (untuk Armbian HG680P)."""
+"""Cari Papan Dijual/Disewa: Mapillary (+KartaView) -> Gemini -> Excel (untuk Armbian HG680P)."""
 import os, sys, re, json, time, math, sqlite3, base64, argparse, logging
 import subprocess, signal, io
 from datetime import datetime, timedelta, timezone
@@ -106,6 +110,7 @@ DEFAULTS = {
     "AREA_RADIUS_M": "1500",
     "MAX_BULAN": "12",
     "MODE_CARI": "semua",
+    "SUMBER": "mapillary",
     "JARAK_ANTAR_FOTO_M": "15",
     "FOTO_PER_REQUEST": "4",
     "MAX_FOTO_PER_RUN": "400",
@@ -117,6 +122,7 @@ DEFAULTS = {
 
 MAPI_URL = "https://graph.mapillary.com/images"
 MAPI_FIELDS = "id,captured_at,geometry,thumb_1024_url,compass_angle,is_pano"
+KV_URL = "https://api.kartaview.org/2.0/photo/"
 GEM_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 PROMPT = """Kamu membaca foto jalanan di Indonesia. Kamu menerima {N} foto, masing-masing diawali label "FOTO k".
@@ -309,6 +315,100 @@ def kumpulkan(token, lat, lon, radius, start_iso):
         selesai += 1
         if selesai % 3 == 0:
             log.info("Mapillary: %d kotak selesai, %d antre, foto terkumpul %d", selesai, len(stack), len(hasil))
+        time.sleep(0.3)
+    return list(hasil.values())
+
+
+# ------------------------------------------------------------------ KartaView (opsional)
+def _kv_ms(p):
+    for k in ("shotDate", "dateAdded"):
+        v = p.get(k)
+        if not v:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(v).replace("Z", "+00:00").replace(" ", "T"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp() * 1000)
+        except Exception:
+            continue
+    return 0
+
+
+def kv_get(lat, lon, radius, page):
+    params = {"lat": "%.6f" % lat, "lng": "%.6f" % lon, "radius": int(radius),
+              "page": page, "itemsPerPage": 100}
+    for attempt in range(4):
+        try:
+            r = requests.get(KV_URL, params=params, timeout=60)
+        except requests.RequestException as e:
+            log.warning("Koneksi KartaView gagal (%s), ulang...", e)
+            time.sleep(5 * (attempt + 1))
+            continue
+        if r.status_code == 200:
+            try:
+                return r.json().get("result", {}).get("data", []) or []
+            except Exception:
+                return []
+        if r.status_code in (429, 500, 502, 503, 504):
+            log.warning("KartaView HTTP %d, tunggu lalu ulang", r.status_code)
+            time.sleep(8 * (attempt + 1))
+            continue
+        log.warning("KartaView HTTP %d: %s", r.status_code, r.text[:150])
+        return None
+    return None
+
+
+def kumpulkan_kartaview(lat, lon, radius, cutoff_ms):
+    """Foto KartaView di sekitar titik: kisi lingkaran 450 m tiap 600 m, bentuk hasil disamakan dengan Mapillary."""
+    langkah, rad = 600.0, 450
+    kos = math.cos(math.radians(lat))
+    n = int(math.ceil(radius / langkah))
+    titik = []
+    for i in range(-n, n + 1):
+        for j in range(-n, n + 1):
+            dy, dx = i * langkah, j * langkah
+            if math.hypot(dx, dy) > radius + langkah:
+                continue
+            titik.append((lat + dy / 111320.0, lon + dx / (111320.0 * kos)))
+    log.info("KartaView: area dibagi %d titik", len(titik))
+    hasil = {}
+    for k, (la, lo) in enumerate(titik, 1):
+        if STOP:
+            break
+        lihat = set()
+        for page in range(1, 9):
+            data = kv_get(la, lo, rad, page)
+            if not data:
+                break
+            baru = 0
+            for p in data:
+                try:
+                    pid = str(p["id"])
+                    if pid in lihat:
+                        continue
+                    lihat.add(pid)
+                    baru += 1
+                    ms = _kv_ms(p)
+                    url = p.get("fileurlLTh") or p.get("fileurlProc")
+                    if url and not str(url).startswith("http"):
+                        url = "https://api.kartaview.org/" + str(url).lstrip("/")
+                    if not ms or ms < cutoff_ms or not url:
+                        continue
+                    try:
+                        arah = float(p.get("heading"))
+                    except (TypeError, ValueError):
+                        arah = None
+                    hasil["kv" + pid] = {"id": "kv" + pid, "captured_at": ms, "is_pano": False,
+                                         "geometry": {"coordinates": [float(p["lng"]), float(p["lat"])]},
+                                         "thumb_1024_url": url, "compass_angle": arah}
+                except Exception:
+                    continue
+            if baru == 0:
+                break
+            time.sleep(0.3)
+        if k % 5 == 0:
+            log.info("KartaView: %d/%d titik selesai, foto terkumpul %d", k, len(titik), len(hasil))
         time.sleep(0.3)
     return list(hasil.values())
 
@@ -562,7 +662,9 @@ def buat_excel(con, semua_data=False):
             c.hyperlink = "https://www.google.com/maps?q=%.6f,%.6f" % (d["lat"], d["lon"])
             c.font = link_font
             c = ws.cell(row=r, column=12, value="Buka foto")
-            c.hyperlink = "https://www.mapillary.com/app/?pKey=%s&focus=photo" % d["id"]
+            c.hyperlink = (("https://kartaview.org/map/@%.6f,%.6f,19z" % (d["lat"], d["lon"]))
+                           if str(d["id"]).startswith("kv")
+                           else ("https://www.mapillary.com/app/?pKey=%s&focus=photo" % d["id"]))
             c.font = link_font
             for col in (7, 13):
                 ws.cell(row=r, column=col).alignment = Alignment(wrap_text=True, vertical="top")
@@ -636,7 +738,10 @@ def kirim(path, c):
                        check=True, timeout=300, capture_output=True)
         return True
     except Exception as e:
-        log.warning("Kirim ke %s gagal: %s | File tetap aman di %s", host, _alasan(e), HASIL)
+        alasan = _alasan(e)
+        log.warning("Kirim ke %s gagal: %s | File tetap aman di %s", host, alasan, HASIL)
+        if "Permission denied" in alasan:
+            log.warning("Kunci SSH belum diterima server tujuan. Pasang: ssh-copy-id %s  lalu kirim ulang dengan: iklan excel", tujuan)
         return False
 
 
@@ -664,7 +769,10 @@ def cmd_mulai(a):
     c = load_conf()
     token = c["MAPILLARY_TOKEN"]
     keys = [k.strip() for k in c["GEMINI_KEYS"].split(",") if k.strip()]
-    if not token or not keys:
+    sumber = (getattr(a, "sumber", None) or c.get("SUMBER") or "mapillary").lower()
+    if sumber not in ("mapillary", "kartaview", "keduanya"):
+        sumber = "mapillary"
+    if not keys or (sumber != "kartaview" and not token):
         log.error("Token Mapillary / API key Gemini belum diisi. Jalankan: iklan setup")
         return 1
     if datetime.now().year < 2025:
@@ -698,10 +806,15 @@ def cmd_mulai(a):
     cutoff = datetime.now(timezone.utc) - timedelta(days=30 * bulan)
     start_iso = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
     cutoff_ms = int(cutoff.timestamp() * 1000)
-    log.info("MULAI: pusat %.5f,%.5f radius %d m, foto maks %d bulan terakhir, mode %s", lat, lon, radius, bulan, mode)
+    log.info("MULAI: pusat %.5f,%.5f radius %d m, foto maks %d bulan terakhir, mode %s, sumber %s",
+             lat, lon, radius, bulan, mode, sumber)
 
-    semua = kumpulkan(token, lat, lon, radius, start_iso)
-    log.info("Foto Mapillary ditemukan: %d", len(semua))
+    semua = []
+    if sumber in ("mapillary", "keduanya"):
+        semua += kumpulkan(token, lat, lon, radius, start_iso)
+    if sumber in ("kartaview", "keduanya") and not STOP:
+        semua += kumpulkan_kartaview(lat, lon, radius, cutoff_ms)
+    log.info("Foto ditemukan (sumber %s): %d", sumber, len(semua))
     valid = []
     for d in semua:
         try:
@@ -821,7 +934,10 @@ def cmd_tes(a):
     c = load_conf()
     ok_all = True
     token = c["MAPILLARY_TOKEN"]
-    if not token:
+    sumber_tes = (c.get("SUMBER") or "mapillary").lower()
+    if sumber_tes == "kartaview":
+        print("[--] Mapillary dilewati (SUMBER=kartaview)")
+    elif not token:
         print("[X] Token Mapillary belum diisi")
         ok_all = False
     else:
@@ -855,6 +971,27 @@ def cmd_tes(a):
         except requests.RequestException as e:
             print("[X] Gemini key #%d: %s" % (i, e))
             ok_all = False
+    if sumber_tes in ("kartaview", "keduanya"):
+        try:
+            r = requests.get(KV_URL, timeout=45, params={"lat": "-6.389700", "lng": "106.739400", "radius": 400})
+            if r.status_code == 200:
+                dt_kv = r.json().get("result", {}).get("data", []) or []
+                print("[OK] KartaView terjangkau (%d foto di titik uji)" % len(dt_kv))
+                if dt_kv:
+                    u = dt_kv[0].get("fileurlLTh") or dt_kv[0].get("fileurlProc") or ""
+                    if u and not str(u).startswith("http"):
+                        u = "https://api.kartaview.org/" + str(u).lstrip("/")
+                    if u and unduh(u):
+                        print("[OK] Unduh foto KartaView berhasil")
+                    else:
+                        print("[X] Foto KartaView gagal diunduh: %s" % str(u)[:110])
+                        ok_all = False
+            else:
+                print("[X] KartaView HTTP %d: %s" % (r.status_code, r.text[:120]))
+                ok_all = False
+        except Exception as e:
+            print("[X] KartaView tidak terjangkau / jawaban aneh: %s" % e)
+            ok_all = False
     h = c["TARGET_HOST"]
     if h:
         res = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
@@ -864,6 +1001,7 @@ def cmd_tes(a):
             print("[OK] Folder tujuan %s:%s bisa diakses" % (h, c["TARGET_DIR"]))
         else:
             print("[!] Folder tujuan %s belum bisa diakses lewat SSH (hasil tetap disimpan lokal di %s)" % (h, HASIL))
+            print("    Jika 'Permission denied': pasang kunci dengan  ssh-copy-id %s@%s" % (c["TARGET_USER"], h))
     return 0 if ok_all else 1
 
 
@@ -933,6 +1071,9 @@ def cmd_setup(a):
     md = _tanya("Cari papan apa? jual / sewa / semua", c["MODE_CARI"]).lower()
     if md in ("jual", "sewa", "semua"):
         set_conf("MODE_CARI", md)
+    sm = _tanya("Sumber foto jalanan: mapillary / kartaview / keduanya (disarankan mapillary)", c.get("SUMBER", "mapillary")).lower()
+    if sm in ("mapillary", "kartaview", "keduanya"):
+        set_conf("SUMBER", sm)
     print("\nTersimpan di %s" % CONF)
     if _tanya("Jalankan tes koneksi sekarang? (y/n)", "y").lower().startswith("y"):
         print()
@@ -951,6 +1092,7 @@ def main():
     pm.add_argument("--bulan", type=int)
     pm.add_argument("--maks", type=int)
     pm.add_argument("--mode", choices=["jual", "sewa", "semua"])
+    pm.add_argument("--sumber", choices=["mapillary", "kartaview", "keduanya"])
     for n in ("setup", "tes", "status", "excel", "ulang"):
         sub.add_parser(n)
     pp = sub.add_parser("parse")
@@ -976,7 +1118,7 @@ if __name__ == "__main__":
         sys.exit(1)
 PYEOF
 chmod 700 "$APP/cari_papan.py"
-echo "2026-12-03 (termasuk patch-iklan-1, patch-iklan-2)" > "$APP/VERSION"
+echo "2026-12-04 (patch-iklan-1 sampai -4 sudah digabung)" > "$APP/VERSION"
 
 if ! python3 -m py_compile "$APP/cari_papan.py" 2>/dev/null; then
   [ -f "$APP/cari_papan.py.bak" ] && cp -f "$APP/cari_papan.py.bak" "$APP/cari_papan.py"
@@ -1060,6 +1202,7 @@ IKLAN - cari papan dijual / disewa
   cari -6.2919 106.7985 1000   (versi satu baris, koordinat desimal)
   iklan mulai    mulai pencarian (latar belakang)
                       opsi: --lat -6.38 --lon 106.74 --radius 1500 --bulan 12 --maks 400 --mode jual|sewa|semua
+                            --sumber mapillary|kartaview|keduanya
   iklan log      pantau jalannya proses
   iklan status   ringkasan jumlah foto dan temuan
   iklan henti    hentikan dengan rapi
@@ -1136,6 +1279,9 @@ AREA_RADIUS_M=1500
 MAX_BULAN=12
 # papan apa yang dicari: jual, sewa, atau semua
 MODE_CARI=semua
+# sumber foto jalanan: mapillary, kartaview, atau keduanya
+# (per Des 2026 server foto KartaView tidak terjangkau; pakai mapillary)
+SUMBER=mapillary
 # jarak minimal antar foto yang dikirim ke AI (meter); makin kecil makin teliti tapi makin boros kuota
 JARAK_ANTAR_FOTO_M=15
 # jumlah foto per satu permintaan Gemini (1-8)
@@ -1153,6 +1299,8 @@ CFEOF
   ok "config.env dibuat"
 else
   chmod 600 "$APP/config.env"
+  grep -q '^SUMBER=' "$APP/config.env" || \
+    printf '# sumber foto jalanan: mapillary, kartaview, atau keduanya\nSUMBER=mapillary\n' >> "$APP/config.env"
   ok "config.env lama dipertahankan"
 fi
 
