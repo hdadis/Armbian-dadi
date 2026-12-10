@@ -46,8 +46,8 @@ if [ -s "$TMP_RAW" ] && [ "$(wc -l < "$TMP_RAW")" -gt 10000 ]; then
   grep -vE '^[[:space:]]*(!|#|\$|@@)' "$TMP_RAW" | tr -d '\r' | nice -n 19 sort -S 50M -u > "$TMP_CLEAN"
   rm -f "$TMP_RAW"
 
-  # Menyuntikkan Whitelist resmi Microsoft, Xbox, & Push Notification yang diizinkan lolos
-  for dom in account.microsoft.com login.live.com login.microsoftonline.com acctcdn.msauth.net acctcdn.msftauth.net logincdn.msauth.net aadcdn.msauth.net aadcdn.msftauth.net amcdn.msftauth.net graph.microsoft.com profile.microsoft.com account.live.com signup.live.com sfx.ms onedrive.live.com storage.live.com clientconfig.passport.net device.auth.xboxlive.com user.auth.xboxlive.com xsts.auth.xboxlive.com mtalk.google.com fcm.googleapis.com; do
+  # Menyuntikkan Whitelist resmi Microsoft, Xbox, Push Notification, Tailscale & Pornhub yang diizinkan lolos
+  for dom in account.microsoft.com login.live.com login.microsoftonline.com acctcdn.msauth.net acctcdn.msftauth.net logincdn.msauth.net aadcdn.msauth.net aadcdn.msftauth.net amcdn.msftauth.net graph.microsoft.com profile.microsoft.com account.live.com signup.live.com sfx.ms onedrive.live.com storage.live.com clientconfig.passport.net device.auth.xboxlive.com user.auth.xboxlive.com xsts.auth.xboxlive.com mtalk.google.com fcm.googleapis.com tailscale.com pornhub.com phncdn.com; do
     echo "@@||${dom}^\$important" >> "$TMP_CLEAN"
   done
 
@@ -113,7 +113,7 @@ c = re.sub(r"(?m)^  bootstrap_dns:\n(?:    - .*\n|  - .*\n)+", "  bootstrap_dns:
 nf = "filters:\n  - enabled: true\n    url: http://127.0.0.1:8181/gabungan_stabil.txt\n    name: Gabungan 19 List Stabil (Lokal)\n    id: 1791342653\n"
 c = re.sub(r"(?m)^filters:\n(?:  .*\n|\n)*?(?=^\w+:)", nf, c)
 
-wl = ["account.microsoft.com","login.live.com","login.microsoftonline.com","acctcdn.msauth.net","acctcdn.msftauth.net","logincdn.msauth.net","aadcdn.msauth.net","aadcdn.msftauth.net","amcdn.msftauth.net","graph.microsoft.com","profile.microsoft.com","account.live.com","signup.live.com","sfx.ms","onedrive.live.com","clientconfig.passport.net","device.auth.xboxlive.com","user.auth.xboxlive.com","xsts.auth.xboxlive.com"]
+wl = ["account.microsoft.com","login.live.com","login.microsoftonline.com","acctcdn.msauth.net","acctcdn.msftauth.net","logincdn.msauth.net","aadcdn.msauth.net","aadcdn.msftauth.net","amcdn.msftauth.net","graph.microsoft.com","profile.microsoft.com","account.live.com","signup.live.com","sfx.ms","onedrive.live.com","clientconfig.passport.net","device.auth.xboxlive.com","user.auth.xboxlive.com","xsts.auth.xboxlive.com","tailscale.com","pornhub.com","phncdn.com"]
 nr = "user_rules:\n" + "".join([f"  - '@@||{d}^$important'\n" for d in wl])
 c = re.sub(r"(?m)^user_rules:\n(?:  .*\n|\n)*?(?=^\w+:)", nr, c)
 
@@ -127,4 +127,5 @@ CRON_JOB="0 3 */3 * * /opt/AdGuardHome/update-blocklists.sh >/dev/null 2>&1"
 systemctl start AdGuardHome
 echo "=========================================================="
 echo "Selesai! Script telah diperbarui dengan proteksi skor 95%-97%."
+echo "tailscale.com, pornhub.com & phncdn.com sudah di-unblock."
 echo "=========================================================="
