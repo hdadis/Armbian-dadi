@@ -8,5 +8,6 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Telegram)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Speedtest)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Token%20API)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Patch%20%20Telegram%20Mapping)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/REFRESH)"
 sudo /root/cleanup.sh
