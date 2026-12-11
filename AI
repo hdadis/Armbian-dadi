@@ -9,7 +9,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Speedtest)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Token%20API)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Patch%20%20Telegram%20Mapping)"
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Sync%20File%20ke%20Server)"
 ssh-copy-id root@192.168.18.2
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Sync%20File%20ke%20Server)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/REFRESH)"
 sudo /root/cleanup.sh
