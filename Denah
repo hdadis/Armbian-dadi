@@ -234,7 +234,7 @@ REMOTE_DIR = "__REMOTE_DIR__"
 TMP_DIR = "/tmp/denah_hasil"
 PIN_FILE = "/root/poi_manual.txt"
 RADIUS_DEFAULT = 4.0
-MAKS_FASILITAS = 10      # jumlah fasilitas di diagram (otomatis naik jika pin lebih banyak)
+MAKS_FASILITAS = 12      # jumlah fasilitas di diagram (otomatis naik jika pin lebih banyak)
 MAKS_TOTAL = 12          # batas keras agar layout 4K tetap rapi
 MAKS_PER_KAT = 3         # maksimal fasilitas per kategori pada putaran pengisian
 MIN_KANDIDAT_OK = 6      # jika sebuah key sudah memberi >= ini, key berikutnya tidak dicoba
@@ -569,6 +569,21 @@ def pilih_beragam(kandidat: list, maks: int = MAKS_FASILITAS) -> list:
         sk = sektor(it["b"])
         dipakai_sektor[sk] = dipakai_sektor.get(sk, 0) + 1
 
+    # Kategori prioritas: rekreasi & tempat nongkrong dijamin dapat slot (jika ada kandidat)
+    JATAH_PRIORITAS = 2
+    for kat_p in ("rekreasi", "restoran") * JATAH_PRIORITAS:
+        if len(pilih) >= maks or dipakai_kat.get(kat_p, 0) >= JATAH_PRIORITAS:
+            continue
+        cand = [x for x in sisa if x["kat"] == kat_p]
+        if not cand:
+            continue
+        it = max(cand, key=lambda x: x.get("skor", 0.0))
+        sisa.remove(it)
+        pilih.append(it)
+        dipakai_kat[kat_p] = dipakai_kat.get(kat_p, 0) + 1
+        sk = sektor(it["b"])
+        dipakai_sektor[sk] = dipakai_sektor.get(sk, 0) + 1
+
     # Putaran 1: satu per kategori yang belum terpakai, dengan bonus sebaran arah
     while sisa and len(pilih) < maks:
         terbaik_idx, terbaik_skor = None, -1e9
@@ -749,16 +764,17 @@ def klasifikasi_tag_osm(tags: dict):
         return "kantor polisi"
     if amenity == "marketplace":
         return "pasar"
-    if (leisure in ("park", "water_park", "nature_reserve", "swimming_pool", "resort")
+    if (leisure in ("park", "garden", "recreation_ground", "water_park", "nature_reserve", "swimming_pool", "resort")
+            or tags.get("landuse") == "recreation_ground"
             or (leisure == "sports_centre" and "swimming" in sport)
-            or tourism in ("attraction", "theme_park", "zoo", "picnic_site", "camp_site", "aquarium")
+            or tourism in ("attraction", "theme_park", "zoo", "picnic_site", "camp_site", "aquarium", "viewpoint", "museum", "gallery")
             or any(k in nama_low for k in ("kolam renang", "waterpark", "water park", "waterboom", "water boom"))):
         return "rekreasi"
     if amenity in ("cinema", "theatre", "arts_centre") or leisure in ("amusement_arcade", "bowling_alley", "karaoke_box"):
         return "tempat hiburan"
     if amenity == "school":
         return "sekolah"
-    if amenity in ("restaurant", "cafe", "food_court"):
+    if amenity in ("restaurant", "cafe", "food_court") or shop == "coffee":
         return "restoran"
     return None
 
@@ -866,17 +882,25 @@ out center 800;"""
 out 300;"""
             return _kirim_overpass(q_ringan, "Ringan")
 
-    # Tempat lokal: sekolah, cafe/restoran, taman, kolam renang, wisata
-    q = f"""[out:json][timeout:40][bbox:{s:.5f},{w:.5f},{n:.5f},{e:.5f}];
-(
-  nw["leisure"~"^(park|water_park|swimming_pool|resort)$"]["name"];
-  nw["leisure"="sports_centre"]["sport"="swimming"]["name"];
-  nw["tourism"~"^(attraction|theme_park|zoo|picnic_site|camp_site|aquarium)$"]["name"];
-  nw["amenity"~"^(college|school|restaurant|cafe|food_court)$"]["name"];
-  nw["name"~"kolam renang|waterpark|water park|waterboom",i];
-);
-out center 800;"""
-    return _kirim_overpass(q, "Lokal")
+    # Tempat lokal dipecah 3 query kecil agar tidak timeout atau terpotong batas
+    bb = f"[bbox:{s:.5f},{w:.5f},{n:.5f},{e:.5f}]"
+    paket = [
+        ("Rekreasi", 'nw["leisure"~"^(park|garden|water_park|swimming_pool|resort|recreation_ground)$"]["name"];'
+                     'nw["leisure"="sports_centre"]["sport"="swimming"]["name"];'
+                     'nw["tourism"~"^(attraction|theme_park|zoo|picnic_site|camp_site|aquarium|viewpoint|museum|gallery)$"]["name"];'
+                     'nw["landuse"="recreation_ground"]["name"];', 1500),
+        ("Nongkrong", 'nw["amenity"~"^(cafe|restaurant|food_court)$"]["name"];'
+                      'nw["shop"="coffee"]["name"];', 3000),
+        ("Sekolah", 'nw["amenity"~"^(college|school)$"]["name"];', 1000),
+    ]
+    hasil = []
+    for label, isi, batas in paket:
+        q = f"[out:json][timeout:40]{bb};({isi});out center {batas};"
+        try:
+            hasil += _kirim_overpass(q, label)
+        except Exception as ex:
+            print(f"[OSM {label}] dilewati ({str(ex)[:80]})")
+    return hasil
 
 
 def _olah_elemen_osm(elems: list, lat0: float, lon0: float, radius: float) -> list:
