@@ -1,37 +1,41 @@
 #!/bin/bash
+# AI - Gemini: pemasang Gemini FP&A Excel Builder (versi ringkas)
+set -e
+
+[ "$(id -u)" -eq 0 ] || { echo "[!] Jalankan sebagai root"; exit 1; }
+
+APP_DIR="/opt/gemini-excel"
+VENV="$APP_DIR/gemini_env"
 
 echo "========================================================"
-echo "   SETUP LINGKUNGAN: GEMINI FP&A EXCEL & REPORT BUILDER"
+echo "   SETUP: GEMINI FP&A EXCEL BUILDER"
 echo "========================================================"
 
-# 1. Update dan instal dependensi sistem yang dibutuhkan
-echo "[*] Memperbarui sistem dan menginstal dependensi dasar..."
-apt-get update && apt-get upgrade -y
-apt-get install -y python3-pip python3-venv libreoffice git curl
-
-# 2. Membuat Virtual Environment Python
-ENV_NAME="gemini_env"
-if [ ! -d "$ENV_NAME" ]; then
-    echo "[*] Membuat virtual environment: $ENV_NAME..."
-    python3 -m venv $ENV_NAME
-else
-    echo "[i] Virtual environment $ENV_NAME sudah ada."
+# 1. Dependensi sistem: hanya yang perlu, tanpa upgrade, tanpa paket rekomendasi
+PAKET=""
+for p in python3-pip python3-venv; do
+    dpkg -s "$p" >/dev/null 2>&1 || PAKET="$PAKET $p"
+done
+if [ -n "$PAKET" ]; then
+    echo "[*] Memasang:$PAKET"
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends $PAKET
 fi
 
-# 3. Mengaktifkan environment dan menginstal library Python
-echo "[*] Menginstal library Python (google-genai, openpyxl)..."
-source $ENV_NAME/bin/activate
-pip install --upgrade pip
-pip install google-genai openpyxl python-docx
+# 2. Virtual environment + library Python (tanpa cache)
+mkdir -p "$APP_DIR"
+[ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
+if ! "$VENV/bin/python" -c "import google.genai, openpyxl" >/dev/null 2>&1; then
+    echo "[*] Memasang google-genai dan openpyxl..."
+    "$VENV/bin/pip" install -q --no-cache-dir google-genai openpyxl
+fi
 
-# 4. Membuat file analisis_excel.py secara otomatis (Tanpa perubahan kode)
-echo "[*] Menulis file analisis_excel.py..."
-cat << 'EOF' > analisis_excel.py
+# 3. Tulis analisis_excel.py
+echo "[*] Menulis $APP_DIR/analisis_excel.py..."
+cat << 'EOF' > "$APP_DIR/analisis_excel.py"
 import os
 import sys
 import re
-import ast
-import glob
 import time
 import shutil
 import tempfile
@@ -40,101 +44,85 @@ from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 
-# Daftar 6 API Key Gemini (akan berputar dari 1 -> 6 -> balik ke 1 jika limit)
+# API Key Gemini dari GEMINI_KEY_1 .. GEMINI_KEY_6 (berputar jika limit)
 DAFTAR_API_KEYS = [
-    os.environ.get("GEMINI_KEY_1", "Hayook di isi"),
-    os.environ.get("GEMINI_KEY_2", "Hayook di isi"),
-    os.environ.get("GEMINI_KEY_3", "Hayook di isi"),
-    os.environ.get("GEMINI_KEY_4", "Hayook di isi"),
-    os.environ.get("GEMINI_KEY_5", "Hayook di isi"),
-    os.environ.get("GEMINI_KEY_6", "Hayook di isi"),
+    k.strip() for k in (os.environ.get(f"GEMINI_KEY_{i}", "") for i in range(1, 7))
+    if k and k.strip() and "isi" not in k.lower()
 ]
 
-# Filter key yang belum diisi agar tidak memicu error invalid key
-DAFTAR_API_KEYS = [k for k in DAFTAR_API_KEYS if k and not k.startswith("MASUKKAN_KEY_")]
-
 if not DAFTAR_API_KEYS:
-    print("\n[!] ERROR: Tidak ada API Key Gemini yang valid!")
+    print("\n[!] ERROR: Tidak ada API Key Gemini yang valid (isi GEMINI_KEY_1 .. GEMINI_KEY_6)!")
     sys.exit(1)
 
 TARGET_DIR = "/mnt/External/Downloads/IDM"
 NAMA_MODEL = "gemini-3.7-flash"
 
+
 class GeminiRotator:
-    def __init__(self, api_keys: list[str]):
+    def __init__(self, api_keys):
         self.api_keys = api_keys
         self.total_keys = len(api_keys)
         self.indeks_aktif = 0
+        self._klien = {}
 
-    @property
-    def key_aktif(self) -> str:
-        return self.api_keys[self.indeks_aktif]
+    def _klien_untuk(self, key, vertex=False):
+        kunci = (key, vertex)
+        if kunci not in self._klien:
+            self._klien[kunci] = (
+                genai.Client(vertexai=True, api_key=key) if vertex else genai.Client(api_key=key)
+            )
+        return self._klien[kunci]
 
     def geser_ke_key_berikutnya(self):
         self.indeks_aktif = (self.indeks_aktif + 1) % self.total_keys
         print(f"[*] Rotasi: Berpindah ke API Key urutan ke-{self.indeks_aktif + 1}")
 
-    def generate_content(
-        self,
-        prompt: str,
-        config: types.GenerateContentConfig | None = None,
-        maks_siklus: int = 5,
-        jeda_siklus: int = 10,
-    ) -> str:
-        total_percobaan = self.total_keys * maks_siklus
+    def generate_content(self, prompt, config=None, maks_siklus=5, jeda_siklus=10):
         percobaan_dalam_siklus = 0
 
-        for _ in range(total_percobaan):
-            key = self.key_aktif
-            print(f"[*] Mengirim permintaan menggunakan Key urutan ke-{self.indeks_aktif + 1}...")
+        for _ in range(self.total_keys * maks_siklus):
+            key = self.api_keys[self.indeks_aktif]
+            nomor = self.indeks_aktif + 1
+            print(f"[*] Mengirim permintaan menggunakan Key urutan ke-{nomor}...")
 
             try:
-                client = genai.Client(api_key=key)
-                response = client.models.generate_content(
-                    model=NAMA_MODEL,
-                    contents=prompt,
-                    config=config,
+                respons = self._klien_untuk(key).models.generate_content(
+                    model=NAMA_MODEL, contents=prompt, config=config
                 )
-                print(f"[âœ“] Berhasil direspons menggunakan Key urutan ke-{self.indeks_aktif + 1}!")
-                return response.text or ""
+                print(f"[✓] Berhasil direspons menggunakan Key urutan ke-{nomor}!")
+                return respons.text or ""
 
             except Exception as e:
                 err_str = str(e)
                 err_upper = err_str.upper()
 
-                # Coba fallback ke Vertex AI jika API key bertipe service/vertex
+                # Fallback ke Vertex AI jika key bertipe service/vertex
                 if "API_KEY_INVALID" in err_upper or "400" in err_upper:
                     try:
-                        client = genai.Client(vertexai=True, api_key=key)
-                        response = client.models.generate_content(
+                        respons = self._klien_untuk(key, vertex=True).models.generate_content(
                             model=NAMA_MODEL, contents=prompt, config=config
                         )
-                        print(f"[âœ“] Berhasil direspons menggunakan Key urutan ke-{self.indeks_aktif + 1} (Vertex)!")
-                        return response.text or ""
+                        print(f"[✓] Berhasil direspons menggunakan Key urutan ke-{nomor} (Vertex)!")
+                        return respons.text or ""
                     except Exception as e2:
                         err_str = str(e2)
                         err_upper = err_str.upper()
 
-                # Cek apakah limit/kuota habis (429, RESOURCE_EXHAUSTED, 503 UNAVAILABLE)
-                is_quota_or_busy = any(
-                    x in err_upper for x in ["429", "RESOURCE_EXHAUSTED", "QUOTA", "503", "UNAVAILABLE"]
-                )
-
-                if is_quota_or_busy:
-                    print(f"[!] Limit/Padat pada Key urutan ke-{self.indeks_aktif + 1}: {err_str[:90]}...")
+                if any(x in err_upper for x in ["429", "RESOURCE_EXHAUSTED", "QUOTA", "503", "UNAVAILABLE"]):
+                    print(f"[!] Limit/Padat pada Key urutan ke-{nomor}: {err_str[:90]}...")
                     self.geser_ke_key_berikutnya()
                     percobaan_dalam_siklus += 1
 
-                    # Jika seluruh daftar key sudah dicoba penuh dalam satu siklus
                     if percobaan_dalam_siklus >= self.total_keys:
-                        print(f"[!] Seluruh ({self.total_keys}) API Key sedang limit/penuh. Menunggu {jeda_siklus} detik sebelum siklus ulang...")
+                        print(f"[!] Seluruh ({self.total_keys}) API Key sedang limit/penuh. Menunggu {jeda_siklus} detik...")
                         time.sleep(jeda_siklus)
                         percobaan_dalam_siklus = 0
                 else:
-                    print(f"[!] Kendala non-kuota pada Key ke-{self.indeks_aktif + 1}: {err_str[:120]}")
-                    raise e
+                    print(f"[!] Kendala non-kuota pada Key ke-{nomor}: {err_str[:120]}")
+                    raise
 
         raise RuntimeError(f"Gagal memproses permintaan setelah {maks_siklus} putaran rotasi penuh.")
+
 
 print("=" * 70)
 print("       GEMINI ADVANCED FP&A EXCEL BUILDER (KEY ROTATION)")
@@ -161,7 +149,7 @@ if not soal_user:
 nama_output = "laporan.xlsx"
 print(f"\n[*] Target file output: {nama_output}")
 
-PROMPT_SISTEM = f"""You are a Manager Finance Analyst (FP&A, Accounting, Corporate Finance) and an expert Python/`openpyxl` developer.
+PROMPT_SISTEM = """You are a Manager Finance Analyst (FP&A, Accounting, Corporate Finance) and an expert Python/`openpyxl` developer.
 
 # TASK & OUTPUT FORMAT
 Read the business case study below and answer it fully inside an Excel workbook. If a completed written analysis is also provided, use it as the strict source of truth: all Excel numbers, logic, and structures must match the written analysis exactly.
@@ -194,7 +182,7 @@ Do NOT output any Markdown report, explanations, or text outside the `<excel_scr
 - **Dynamic Conditional Allocations & Statuses**:
   * Allocate specific unbudgeted requests dynamically using `IF` formulas comparing the row's category name to the input category cell.
   * Build automated **Status Columns** using nested `IF` formulas (e.g., returning `"OVERRUN - already invoiced"`, `"POTENTIAL OVERRUN (commitment)"`, `"UNDER BUDGET"`, or `"AT BUDGET - fully consumed"` based on actual vs. budget and expected vs. budget).
-- **Reconciliation & Audit Checks**: Under every main table, add a check row in small italic text comparing calculated totals against source figures stated in the case using an `IF` formula that returns `"TIES TO SOURCE âœ“"` or `"CHECK ERROR"`.
+- **Reconciliation & Audit Checks**: Under every main table, add a check row in small italic text comparing calculated totals against source figures stated in the case using an `IF` formula that returns `"TIES TO SOURCE ✓"` or `"CHECK ERROR"`.
 - **Live Formula-Driven Narratives**: In summary sections, sentences containing numbers must be built as live string-concatenated formulas so they update automatically, e.g., `="Total cost rises to "&TEXT(Analysis!C28,"#,##0")&", resulting in a margin gap."`
 - **Deep Analytical Commentary ("The So What")**: Include a wrapped-text commentary/clarification column per row or metric providing case-specific insights: what the number means, key risks, what must be verified before closure, largest and highest-percentage drivers, scenario comparisons, sensitivities, and comparisons against targets/thresholds. State clear decisions and conditions.
 
@@ -219,30 +207,26 @@ Do NOT output any Markdown report, explanations, or text outside the `<excel_scr
 - Never truncate the code. The script must be 100% complete and executable out of the box, ending with `wb.save("__OUT__")`.
 """
 
+
 def parse_output(teks_respon):
     skrip_kode = ""
     if "<excel_script>" in teks_respon:
         sisa = teks_respon.split("<excel_script>", 1)[1]
-        if "</excel_script>" in sisa:
-            skrip_kode = sisa.split("</excel_script>", 1)[0].strip()
-        else:
-            skrip_kode = sisa.strip()
+        skrip_kode = sisa.split("</excel_script>", 1)[0].strip()
 
     if not skrip_kode:
         blok = re.findall(r"```(?:python|py)?[ \t]*\r?\n(.*?)```", teks_respon, re.DOTALL)
-        if blok:
-            skrip_kode = max(blok, key=len).strip()
-        else:
-            skrip_kode = teks_respon.strip()
+        skrip_kode = max(blok, key=len).strip() if blok else teks_respon.strip()
 
     skrip_kode = re.sub(r"^```(?:python|py)?\s*", "", skrip_kode)
     skrip_kode = re.sub(r"\s*```$", "", skrip_kode)
     return skrip_kode.strip()
 
+
 try:
     print("\n[*] Memulai proses perakitan prompt dan permintaan ke Gemini...")
     rotator = GeminiRotator(DAFTAR_API_KEYS)
-    
+
     cfg = types.GenerateContentConfig(
         system_instruction=PROMPT_SISTEM,
         max_output_tokens=32000,
@@ -256,9 +240,6 @@ try:
         print("\n[!] Gagal mengekstrak <excel_script> dari respons AI.")
         print("Respons mentah:\n", teks_mentah[:800])
         sys.exit(1)
-
-    with open("_temp_builder.py", "w", encoding="utf-8") as f_temp:
-        f_temp.write(skrip_python)
 
     with tempfile.TemporaryDirectory() as tmp:
         kandidat_tmp = os.path.join(tmp, nama_output)
@@ -282,6 +263,10 @@ try:
         if not os.path.exists(kandidat_tmp):
             err = (hasil.stderr or hasil.stdout or "File output tidak terbentuk.").strip()
             print("\n[!] Script perakit Excel gagal. Error:\n" + err[-1500:])
+            # Simpan script hasil AI hanya saat gagal, untuk diperiksa
+            with open("_gagal_builder.py", "w", encoding="utf-8") as f_gagal:
+                f_gagal.write(skrip_python)
+            print("[i] Script AI disimpan di: " + os.path.abspath("_gagal_builder.py"))
             sys.exit(1)
 
         os.makedirs(TARGET_DIR, exist_ok=True)
@@ -296,7 +281,7 @@ try:
 
         shutil.move(kandidat_tmp, jalan_tujuan)
 
-    print(f"\n[âœ“] SELESAI! File Excel tersimpan di: {os.path.abspath(jalan_tujuan)}")
+    print(f"\n[✓] SELESAI! File Excel tersimpan di: {os.path.abspath(jalan_tujuan)}")
     sys.exit(0)
 
 except (APIError, RuntimeError) as e:
@@ -305,15 +290,17 @@ except (APIError, RuntimeError) as e:
 except subprocess.TimeoutExpired:
     print("\n[!] Timeout saat menjalankan perakit Excel.")
     sys.exit(1)
-
 EOF
 
-chmod +x analisis_excel.py
+# 4. Perintah singkat: tidak perlu 'source activate' lagi
+cat > /usr/local/bin/analisis-excel << EOF
+#!/bin/bash
+exec "$VENV/bin/python" "$APP_DIR/analisis_excel.py" "\$@"
+EOF
+chmod +x /usr/local/bin/analisis-excel
 
 echo "========================================================"
-echo " [✓] SETUP & PEMBUATAN FILE SELESAI!"
-echo " File analisis_excel.py telah berhasil dibuat."
-echo " Cara menjalankan:"
-echo " 1. source $ENV_NAME/bin/activate"
-echo " 2. python3 analisis_excel.py"
+echo " [✓] SETUP SELESAI"
+echo " Jalankan dengan perintah:  analisis-excel"
+echo " (API key dibaca dari GEMINI_KEY_1 .. GEMINI_KEY_6)"
 echo "========================================================"
