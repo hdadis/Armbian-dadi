@@ -2,7 +2,7 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #!/bin/bash
 
 # ==============================================================================
-# Cleanup & Refresh STB Armbian HG680P  (v3)
+# Cleanup & Refresh STB Armbian HG680P  (v4)
 # Layanan: AdGuardHome, Unbound, Samba, Shinobi, MOCP, CUPS, Nginx, n8n,
 #          Cloudflared, Telegram, emulator PS1/NES/GBA, aria2 + yt-dlp
 #
@@ -11,9 +11,13 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #   ROM, rekaman Shinobi, playlist MOC, dan folder mount jaringan (sshfs/cifs/nfs
 #   seperti /mnt/External/Downloads/IDM).
 #
-# BARU (v3): Unbound & AdGuardHome (instalasi native/systemd) di-restart tiap
+# v3: Unbound & AdGuardHome (instalasi native/systemd) di-restart tiap
 #   pembersihan agar cache DNS segar. Urutan: Unbound dulu, baru AdGuardHome.
 #   Matikan lewat RESTART_DNS="no" di bagian PENGATURAN.
+#
+# v4: unduhan YouTube (yt/ytmp3/ytm4a) yang menggantung > 6 jam dihentikan, dan
+#   sisa file sementara di IDM/.tmp-yt dibersihkan (hanya isi .tmp-yt, bukan file
+#   unduhan jadi, dan hanya jika IDM benar-benar ter-mount). ffmpeg Shinobi aman.
 #
 # Perintah:
 #   clean-stb            pembersihan penuh manual (APT, swap, RAM, dll)
@@ -21,6 +25,7 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #   clean-stb --auto     versi ringan & aman (ini yang dipakai cron tiap 5 jam)
 #   refresh-web          hanya rapikan izin website & reload Nginx
 #   restart-dns          hanya restart Unbound + AdGuardHome
+#   clean-yt             hanya bersihkan unduhan YouTube yang menggantung + sisa temp
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -36,8 +41,8 @@ LOG_FILE="/var/log/cleanup-stb.log"
 MODE="${1:-full}"
 
 case "$MODE" in
-  full|--all|--auto|--web-only|--dns-only) ;;
-  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only | --dns-only]"; exit 1 ;;
+  full|--all|--auto|--web-only|--dns-only|--yt-only) ;;
+  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only | --dns-only | --yt-only]"; exit 1 ;;
 esac
 
 # ------------------------------------------------------------------------------
@@ -157,6 +162,31 @@ clean_download_dirs() {
       find "$d" -xdev -mindepth 1 -type d -empty -delete 2>/dev/null || true
     fi
   done
+}
+
+# Unduhan YouTube yang menggantung (> 6 jam) dan sisa file sementara di folder IDM (.tmp-yt).
+# Hanya proses yt-dlp, atau ffmpeg milik unduhan YouTube; ffmpeg Shinobi/lainnya TIDAK disentuh.
+# Yang dihapus hanya isi .tmp-yt (bukan file unduhan jadi), dan hanya jika IDM benar-benar ter-mount.
+clean_yt_stuck() {
+  local IDM="/mnt/External/Downloads/IDM" t p age comm
+  for p in $(pgrep -f 'yt-dlp|ffmpeg' 2>/dev/null); do
+    [ "$p" = "$$" ] && continue
+    comm=$(cat /proc/$p/comm 2>/dev/null)
+    case "$comm" in yt-dlp|ffmpeg) ;; *) continue ;; esac
+    tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -qE 'yt-dlp|tmp-yt|/var/tmp/yt|googlevideo' || continue
+    age=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+    if [ -n "$age" ] && [ "$age" -gt 21600 ]; then
+      log "Menghentikan unduhan YouTube yang menggantung (PID $p, ${comm})..."
+      kill "$p" 2>/dev/null || true
+    fi
+  done
+  sleep 1
+  yt_running && return 0
+  t="$(findmnt -n -o TARGET -T "$IDM" 2>/dev/null | head -n1)"
+  if [ -d "$IDM/.tmp-yt" ] && [ -n "$t" ] && [ "$t" != "/" ]; then
+    log "Membersihkan sisa file sementara unduhan di $IDM/.tmp-yt..."
+    find "$IDM/.tmp-yt" -mindepth 1 -delete 2>/dev/null || true
+  fi
 }
 
 # File sementara & log unduhan YouTube (yt/ytmp3/ytm4a). Dilewati jika masih ada unduhan jalan.
@@ -486,6 +516,12 @@ sudo /bin/bash /root/cleanup.sh --dns-only
 EOS
   chmod +x /usr/local/bin/restart-dns
 
+cat << 'EOS' > /usr/local/bin/clean-yt
+#!/bin/bash
+sudo /bin/bash /root/cleanup.sh --yt-only
+EOS
+  chmod +x /usr/local/bin/clean-yt
+
 cat << 'EOS' > /usr/local/bin/clean-stb
 #!/bin/bash
 sudo /bin/bash /root/cleanup.sh "$@"
@@ -532,11 +568,19 @@ if [ "$MODE" = "--dns-only" ]; then
   exit 0
 fi
 
+# MODE CEPAT: hanya bersihkan sisa unduhan YouTube
+if [ "$MODE" = "--yt-only" ]; then
+  clean_yt_stuck
+  clean_yt_temp auto
+  exit 0
+fi
+
 # MODE OTOMATIS (cron tiap 5 jam): ringan, tidak mengubah paket/swap/izin tanpa perlu
 if [ "$MODE" = "--auto" ]; then
   echo "=== $(date '+%F %T') | pembersihan otomatis ==="
   BEFORE="$(show_disk)"
   clean_download_dirs false
+  clean_yt_stuck
   clean_yt_temp auto
   clean_caches
   truncate_logs
@@ -575,6 +619,7 @@ else
   clean_download_dirs false
 fi
 
+clean_yt_stuck
 clean_yt_temp all
 clean_apt
 clean_caches
@@ -601,7 +646,7 @@ report_shinobi
 sep
 log "PEMBERSIHAN & REFRESH SELESAI! Pengaturan layanan tidak diubah."
 log "Jadwal otomatis : tiap 5 jam (mode --auto, riwayat di $LOG_FILE)."
-log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx) | 'restart-dns' (Unbound + AdGuardHome)."
+log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx) | 'restart-dns' (Unbound + AdGuardHome) | 'clean-yt' (unduhan YouTube menggantung + sisa temp)."
 sep
 EOF
 
