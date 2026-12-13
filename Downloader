@@ -227,12 +227,14 @@ ARCH="$(uname -m)"
 if [ "$ARCH" = "aarch64" ]; then YT_FILE="yt-dlp_linux_aarch64"; else YT_FILE="yt-dlp"; fi
 if [ -x /usr/local/bin/yt-dlp ] || curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YT_FILE}" -o /usr/local/bin/yt-dlp; then
   chmod +x /usr/local/bin/yt-dlp
-  mkdir -p /var/tmp/yt /var/tmp/yt-logs
+  mkdir -p /var/tmp/yt-logs
 
 cat > /usr/local/bin/yt-run <<'EOF'
 #!/bin/bash
 # Pembantu untuk yt / ytmp3 / ytm4a.
 # SEMUA unduhan WAJIB masuk ke folder IDM (tidak pernah ke disk sistem HG680P).
+# File sementara juga di folder IDM (.tmp-yt), siaran langsung ditolak,
+# dan unduhan dibatasi 6 jam (patch-ytm4a-1).
 DEST="__DEST__"
 MODE="$1"; shift
 
@@ -267,10 +269,10 @@ case "$MODE" in
   *)   OPTS=() ;;
 esac
 
-mkdir -p /var/tmp/yt /var/tmp/yt-logs
+rm -rf /var/tmp/yt; mkdir -p "$DEST/.tmp-yt" /var/tmp/yt-logs; find /var/tmp/yt-logs -type f -mtime +3 -delete 2>/dev/null
 LOG="/var/tmp/yt-logs/$(date +%Y%m%d-%H%M%S).log"
-setsid nohup /usr/local/bin/yt-dlp --newline "${OPTS[@]}" \
-  -P "temp:/var/tmp/yt" -P "home:$DEST" \
+setsid nohup timeout 6h /usr/local/bin/yt-dlp --newline --match-filter "!is_live" "${OPTS[@]}" \
+  -P "temp:$DEST/.tmp-yt" -P "home:$DEST" \
   -o "%(title)s [%(id)s].%(ext)s" "$@" > "$LOG" 2>&1 < /dev/null &
 ln -sf "$LOG" /var/tmp/yt-logs/latest.log
 echo "Unduhan berjalan di latar belakang. Terminal boleh ditutup."
