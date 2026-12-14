@@ -2,22 +2,28 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #!/bin/bash
 
 # ==============================================================================
-# Cleanup & Refresh STB Armbian HG680P  (v4)
+# Cleanup & Refresh STB Armbian HG680P  (v5)
 # Layanan: AdGuardHome, Unbound, Samba, Shinobi, MOCP, CUPS, Nginx, n8n,
 #          Cloudflared, Telegram, emulator PS1/NES/GBA, aria2 + yt-dlp
 #
-# PRINSIP: hanya membersihkan LOG, CACHE, FILE SEMENTARA & UNDUHAN LAMA.
+# PRINSIP: hanya membersihkan LOG, CACHE, FILE SEMENTARA & UNDUHAN LAMA di eMMC.
+#   TIDAK PERNAH menghapus apa pun di drive eksternal/mount jaringan
+#   (/mnt/External, IDM, Jellyfin, dll). Semua penghapusan melewati penjaga
+#   on_emmc(): path harus di perangkat yang sama dengan "/" dan bukan
+#   mount jaringan/tmpfs.
 #   TIDAK PERNAH menyentuh: konfigurasi, database, kredensial/token, save game,
-#   ROM, rekaman Shinobi, playlist MOC, dan folder mount jaringan (sshfs/cifs/nfs
-#   seperti /mnt/External/Downloads/IDM).
+#   ROM, rekaman Shinobi, dan playlist MOC.
 #
 # v3: Unbound & AdGuardHome (instalasi native/systemd) di-restart tiap
 #   pembersihan agar cache DNS segar. Urutan: Unbound dulu, baru AdGuardHome.
 #   Matikan lewat RESTART_DNS="no" di bagian PENGATURAN.
 #
-# v4: unduhan YouTube (yt/ytmp3/ytm4a) yang menggantung > 6 jam dihentikan, dan
-#   sisa file sementara di IDM/.tmp-yt dibersihkan (hanya isi .tmp-yt, bukan file
-#   unduhan jadi, dan hanya jika IDM benar-benar ter-mount). ffmpeg Shinobi aman.
+# v4: unduhan YouTube (yt/ytmp3/ytm4a) yang menggantung > 6 jam dihentikan.
+#
+# v5: penjaga on_emmc() untuk semua penghapusan; tidak ada lagi penghapusan di
+#   drive eksternal. Tambahan khusus eMMC: file sementara live-stream Shinobi,
+#   sisa antrean cetak CUPS, layanan yang mati dihidupkan satu kali, dan zombie
+#   dilaporkan beserta induknya.
 #
 # Perintah:
 #   clean-stb            pembersihan penuh manual (APT, swap, RAM, dll)
@@ -25,7 +31,8 @@ sudo tee /root/cleanup.sh >/dev/null << 'EOF'
 #   clean-stb --auto     versi ringan & aman (ini yang dipakai cron tiap 5 jam)
 #   refresh-web          hanya rapikan izin website & reload Nginx
 #   restart-dns          hanya restart Unbound + AdGuardHome
-#   clean-yt             hanya bersihkan unduhan YouTube yang menggantung + sisa temp
+#   clean-yt             hanya hentikan unduhan YouTube yang menggantung + bersihkan temp eMMC
+#   clean-emmc           hanya pembersihan tambahan eMMC (Shinobi streams, CUPS, layanan mati, zombie)
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -41,8 +48,8 @@ LOG_FILE="/var/log/cleanup-stb.log"
 MODE="${1:-full}"
 
 case "$MODE" in
-  full|--all|--auto|--web-only|--dns-only|--yt-only) ;;
-  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only | --dns-only | --yt-only]"; exit 1 ;;
+  full|--all|--auto|--web-only|--dns-only|--yt-only|--emmc-only) ;;
+  *) echo "Pemakaian: clean-stb [--all | --auto | --web-only | --dns-only | --yt-only | --emmc-only]"; exit 1 ;;
 esac
 
 # ------------------------------------------------------------------------------
@@ -121,6 +128,18 @@ is_remote_fs() {
   return 1
 }
 
+# PENJAGA UTAMA: true hanya jika path ada di eMMC (perangkat yang sama dengan "/"),
+# bukan mount jaringan/tmpfs. Drive eksternal (USB/sshfs) selalu ditolak.
+on_emmc() {
+  local p="$1" dr dp fs
+  [ -e "$p" ] || return 1
+  dr=$(stat -c %d / 2>/dev/null); dp=$(stat -c %d "$p" 2>/dev/null)
+  [ -n "$dr" ] && [ "$dr" = "$dp" ] || return 1
+  fs=$(findmnt -n -o FSTYPE -T "$p" 2>/dev/null | head -n1)
+  case "$fs" in fuse*|cifs|smb3|nfs|nfs4|tmpfs) return 1 ;; esac
+  return 0
+}
+
 # Hanya proses yt-dlp yang sebenarnya (perintah diawali .../yt-dlp, atau python .../yt-dlp).
 # Proses lain yang kebetulan memuat kata "yt-dlp" (grep, tail, shell, dll) TIDAK dihitung.
 yt_running() {
@@ -151,8 +170,8 @@ clean_download_dirs() {
   for d in "${ALL_CLEAN_DIRS[@]}"; do
     [ -d "$d" ] || continue
     [ -L "$d" ] && continue
-    if is_remote_fs "$d"; then
-      warn "Lewati $d (folder jaringan/mount, tidak disentuh)"
+    if ! on_emmc "$d"; then
+      warn "Lewati $d (bukan di eMMC: drive eksternal/mount, tidak disentuh)"
       continue
     fi
     if [ "$force_all" = "true" ]; then
@@ -164,11 +183,11 @@ clean_download_dirs() {
   done
 }
 
-# Unduhan YouTube yang menggantung (> 6 jam) dan sisa file sementara di folder IDM (.tmp-yt).
+# Unduhan YouTube yang menggantung (> 6 jam): HANYA menghentikan prosesnya.
 # Hanya proses yt-dlp, atau ffmpeg milik unduhan YouTube; ffmpeg Shinobi/lainnya TIDAK disentuh.
-# Yang dihapus hanya isi .tmp-yt (bukan file unduhan jadi), dan hanya jika IDM benar-benar ter-mount.
+# TIDAK menghapus apa pun di drive eksternal (IDM).
 clean_yt_stuck() {
-  local IDM="/mnt/External/Downloads/IDM" t p age comm
+  local p age comm
   for p in $(pgrep -f 'yt-dlp|ffmpeg' 2>/dev/null); do
     [ "$p" = "$$" ] && continue
     comm=$(cat /proc/$p/comm 2>/dev/null)
@@ -180,16 +199,9 @@ clean_yt_stuck() {
       kill "$p" 2>/dev/null || true
     fi
   done
-  sleep 1
-  yt_running && return 0
-  t="$(findmnt -n -o TARGET -T "$IDM" 2>/dev/null | head -n1)"
-  if [ -d "$IDM/.tmp-yt" ] && [ -n "$t" ] && [ "$t" != "/" ]; then
-    log "Membersihkan sisa file sementara unduhan di $IDM/.tmp-yt..."
-    find "$IDM/.tmp-yt" -mindepth 1 -delete 2>/dev/null || true
-  fi
 }
 
-# File sementara & log unduhan YouTube (yt/ytmp3/ytm4a). Dilewati jika masih ada unduhan jalan.
+# File sementara & log unduhan YouTube di eMMC (yt/ytmp3/ytm4a). Dilewati jika masih ada unduhan jalan.
 clean_yt_temp() {
   local mode="$1"
   [ -d /var/tmp/yt ] || [ -d /var/tmp/yt-logs ] || return 0
@@ -203,6 +215,45 @@ clean_yt_temp() {
   else
     find /var/tmp/yt /var/tmp/yt-logs -xdev -mindepth 1 -mtime +0 -delete 2>/dev/null || true
     find /var/tmp/yt-logs -xdev -xtype l -delete 2>/dev/null || true
+  fi
+}
+
+# Pembersihan tambahan KHUSUS eMMC. Semua penghapusan lewat on_emmc().
+clean_emmc_extra() {
+  local d s z old
+  # 1) Shinobi: file sementara live-stream > 60 menit. Rekaman (videos/) TIDAK disentuh.
+  for d in /home/Shinobi/streams /opt/Shinobi/streams; do
+    [ -d "$d" ] && [ ! -L "$d" ] && on_emmc "$d" || continue
+    find "$d" -xdev -type f -mmin +60 -delete 2>/dev/null || true
+  done
+
+  # 2) CUPS: sisa antrean cetak yang macet (> 1 hari)
+  d=/var/spool/cups
+  if [ -d "$d" ] && on_emmc "$d"; then
+    old=$(find "$d" -maxdepth 1 -type f \( -name 'c[0-9]*' -o -name 'd[0-9]*' \) -mtime +0 2>/dev/null | wc -l)
+    if [ "$old" -gt 0 ]; then
+      log "CUPS: membersihkan $old sisa antrean cetak lama..."
+      systemctl stop cups 2>/dev/null || true
+      find "$d" -maxdepth 1 -type f \( -name 'c[0-9]*' -o -name 'd[0-9]*' \) -mtime +0 -delete 2>/dev/null || true
+      systemctl start cups 2>/dev/null || true
+    fi
+  fi
+
+  # 3) Layanan yang aktif di boot tapi mati: coba hidupkan satu kali
+  for s in "${SERVICES[@]}"; do
+    svc_exists "$s" || continue
+    systemctl is-enabled --quiet "$s" 2>/dev/null || continue
+    if ! systemctl is-active --quiet "$s"; then
+      warn "Layanan $s mati, mencoba menghidupkan..."
+      systemctl restart "$s" 2>/dev/null || true
+    fi
+  done
+
+  # 4) Zombie: hanya dilaporkan (tidak menghapus apa pun)
+  z=$(ps -eo stat= | grep -c '^Z')
+  if [ "$z" -gt 0 ]; then
+    warn "Ada $z proses zombie. Induk (jumlah PID): $(ps -eo stat=,ppid= | awk '$1 ~ /^Z/ {print $2}' | sort | uniq -c | tr '\n' ';')"
+    warn "Hilangkan dengan me-restart induknya, misalnya: pm2 restart all"
   fi
 }
 
@@ -225,6 +276,7 @@ clean_caches() {
   rm -rf --one-file-system /root/.npm /home/*/.npm /root/.node-gyp /home/*/.node-gyp 2>/dev/null || true
   for c in /root/.cache /home/*/.cache; do
     [ -d "$c" ] || continue
+    on_emmc "$c" || continue
     find "$c" -xdev -mindepth 1 -maxdepth 1 ! -name 'n8n' \
       -exec rm -rf --one-file-system {} + 2>/dev/null || true
   done
@@ -235,7 +287,7 @@ truncate_logs() {
   log "Mengosongkan log layanan (Nginx, Samba, CUPS, Unbound, Cloudflared, AdGuard, Shinobi, DB)..."
   for pattern in "${LOG_GLOBS[@]}"; do
     for f in $pattern; do
-      if [ -f "$f" ] && [ ! -L "$f" ]; then truncate -s 0 "$f" 2>/dev/null; fi
+      if [ -f "$f" ] && [ ! -L "$f" ] && on_emmc "$f"; then truncate -s 0 "$f" 2>/dev/null; fi
     done
   done
   # log sistem besar di /var/log (di Armbian sering ada di RAM) + log lama terotasi
@@ -361,6 +413,7 @@ clean_extra() {
 
   for t in /root/.local/share/Trash /home/*/.local/share/Trash; do
     [ -d "$t" ] || continue
+    on_emmc "$t" || continue
     find "$t" -xdev -mindepth 1 -delete 2>/dev/null || true
   done
 
@@ -522,6 +575,12 @@ sudo /bin/bash /root/cleanup.sh --yt-only
 EOS
   chmod +x /usr/local/bin/clean-yt
 
+cat << 'EOS' > /usr/local/bin/clean-emmc
+#!/bin/bash
+sudo /bin/bash /root/cleanup.sh --emmc-only
+EOS
+  chmod +x /usr/local/bin/clean-emmc
+
 cat << 'EOS' > /usr/local/bin/clean-stb
 #!/bin/bash
 sudo /bin/bash /root/cleanup.sh "$@"
@@ -568,10 +627,16 @@ if [ "$MODE" = "--dns-only" ]; then
   exit 0
 fi
 
-# MODE CEPAT: hanya bersihkan sisa unduhan YouTube
+# MODE CEPAT: hanya hentikan unduhan YouTube yang menggantung + bersihkan temp eMMC
 if [ "$MODE" = "--yt-only" ]; then
   clean_yt_stuck
   clean_yt_temp auto
+  exit 0
+fi
+
+# MODE CEPAT: hanya pembersihan tambahan eMMC
+if [ "$MODE" = "--emmc-only" ]; then
+  clean_emmc_extra
   exit 0
 fi
 
@@ -582,6 +647,7 @@ if [ "$MODE" = "--auto" ]; then
   clean_download_dirs false
   clean_yt_stuck
   clean_yt_temp auto
+  clean_emmc_extra
   clean_caches
   truncate_logs
   clean_pm2_logs
@@ -621,6 +687,7 @@ fi
 
 clean_yt_stuck
 clean_yt_temp all
+clean_emmc_extra
 clean_apt
 clean_caches
 truncate_logs
@@ -646,7 +713,7 @@ report_shinobi
 sep
 log "PEMBERSIHAN & REFRESH SELESAI! Pengaturan layanan tidak diubah."
 log "Jadwal otomatis : tiap 5 jam (mode --auto, riwayat di $LOG_FILE)."
-log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx) | 'restart-dns' (Unbound + AdGuardHome) | 'clean-yt' (unduhan YouTube menggantung + sisa temp)."
+log "Perintah cepat  : 'clean-stb' (bersih penuh) | 'clean-stb --all' (hapus semua unduhan n8n) | 'refresh-web' (izin web + Nginx) | 'restart-dns' (Unbound + AdGuardHome) | 'clean-yt' (unduhan YouTube menggantung) | 'clean-emmc' (Shinobi streams, CUPS, layanan mati, zombie)."
 sep
 EOF
 
