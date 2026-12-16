@@ -18,6 +18,12 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+# ALL-AI uses isolated Python (-I). Only import helpers from this checkout.
+sys.path.insert(0, str(HERE))
+import credentials
+
+sys.path.pop(0)
+
 STATE = Path("/var/backups/all-ai")
 EXT = Path("/mnt/External")
 AGH = Path("/opt/AdGuardHome/AdGuardHome.yaml")
@@ -26,7 +32,7 @@ PACKAGES = {
     "base": "curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg",
     "drive": "util-linux ntfs-3g",
     "unbound": "unbound dnsutils ca-certificates",
-    "adguard": "python3-yaml ca-certificates dnsutils",
+    "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils",
     "samba": "samba smbclient",
     "moc": "moc moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
     "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
@@ -41,7 +47,7 @@ PACKAGES = {
     "shinobi": "git wget sudo",
     "refresh": "",
 }
-SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2".split()
+SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2 ai-cloudflared".split()
 PORTS = {
     53: "DNS",
     67: "DHCP",
@@ -770,6 +776,27 @@ WorkingDirectory=/mnt/External/Downloads/IDM""",
             "[Service]\nRestart=on-failure\nRestartSec=15s\n",
         )
         plan.checks.append(["cloudflared", "--version"])
+        if (credentials.ROOT / "tunnel").is_file():
+            need(
+                credentials.private(sys.modules[__name__], "tunnel"),
+                "Token tunnel kosong",
+            )
+            need(
+                not credentials.legacy_tunnel(sys.modules[__name__]),
+                "Unit cloudflared lama terdeteksi. Jangan jalankan konektor kedua.",
+            )
+            need(
+                "--token-file"
+                in capture("/usr/bin/cloudflared", "tunnel", "run", "--help"),
+                "Versi cloudflared belum mendukung --token-file",
+            )
+            unit(
+                plan,
+                "ai-cloudflared",
+                "/usr/bin/cloudflared tunnel --no-autoupdate run --token-file %d/tunnel",
+                "DynamicUser=yes\nLoadCredential=tunnel:/etc/all-ai/tunnel",
+            )
+
     if "tailscale" in names:
         plan.checks.append(["tailscale", "version"])
     if "speedtest" in names:
@@ -984,12 +1011,38 @@ def main():
     cli.add_argument("modules", nargs="*", help=", ".join(PACKAGES))
     for k in ["uuid", "user", "archive", "sha256"]:
         cli.add_argument("--" + k)
-    cli.add_argument("--bind", default="127.0.0.1")
+    cli.add_argument("--bind")
+    cli.add_argument(
+        "--credentials",
+        action="store_true",
+        help="Pusat kredensial lokal, dapat disertai --dry-run",
+    )
     cli.add_argument("--webroot", default="/var/www/website")
     cli.add_argument("--jetdirect", action="store_true")
     cli.add_argument("--sources", action="store_true")
     cli.add_argument("--blocklists", action="store_true")
     args = cli.parse_args()
+    if args.credentials:
+        need(
+            not (
+                args.health
+                or args.apply
+                or args.prepare
+                or args.audit
+                or args.rollback
+                or args.modules
+                or args.sources
+                or args.blocklists
+                or args.jetdirect
+                or args.user
+                or args.uuid
+                or args.archive
+                or args.sha256
+                or args.bind
+            ),
+            "Gunakan --credentials sendiri atau bersama --dry-run",
+        )
+        need(os.geteuid() == 0, "Gunakan sudo")
     if args.health:
         health(set(args.modules))
         return
@@ -997,7 +1050,9 @@ def main():
         not args.sources or args.apply or args.dry_run,
         "Gunakan --apply/--dry-run --sources",
     )
-    if not any([args.apply, args.prepare, args.dry_run, args.rollback]):
+    if not any(
+        [args.apply, args.prepare, args.dry_run, args.rollback, args.credentials]
+    ):
         need(not args.modules, "Pilih mode")
         audit()
         return
@@ -1012,6 +1067,14 @@ def main():
         trusted(STATE / args.rollback)
         rollback(STATE / args.rollback)
         run("systemctl", "daemon-reload")
+        return
+    if args.credentials:
+        need(
+            version().startswith("24.")
+            and capture("dpkg", "--print-architecture") == "arm64",
+            "Memerlukan Armbian 24 ARM64",
+        )
+        credentials.wizard(sys.modules[__name__], args.dry_run)
         return
     names = set(args.modules or (["base"] if not args.apply else []))
     need(names and names <= set(PACKAGES), "Pilih modul dari --help")
@@ -1078,6 +1141,15 @@ def main():
         )
         return
     plan = Plan()
+    if (credentials.ROOT / credentials.PROFILE).is_file() and names & {
+        "downloader",
+        "samba",
+        "nginx",
+        "nes",
+        "printer",
+    }:
+        credentials.defaults(sys.modules[__name__], args, names)
+    args.bind = args.bind or "127.0.0.1"
     modules(plan, args, names, busy)
     for p in plan.files:
         print("Rencana:", p)
@@ -1085,6 +1157,16 @@ def main():
         print("Validasi:", cmd[0])
     if args.apply:
         plan.commit()
+        if names & {
+            "telegram",
+            "downloader",
+            "cloudflared",
+            "adguard",
+            "samba",
+            "tailscale",
+            "shinobi",
+        }:
+            print("Pengaturan akun dan kredensial: sudo bash ALL-AI --credentials")
     print("Selesai. Aktivasi layanan terpisah, baca AI.d/README.md.")
 
 

@@ -2,6 +2,8 @@
 
 Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap file, sehingga modul ditempatkan di `AI.d`. Jangan jalankan lewat pipe dari internet. Tinjau checkout dan gunakan salinan tepercaya yang tidak dapat ditulis pengguna lain sebelum menjalankan sebagai root. Rilis ini untuk uji perangkat, lihat [laporan](REPORT.md).
 
+Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**. Lihat [Pusat kredensial](#pusat-kredensial).
+
 ## Urutan kerja
 
 1. Buat image sistem dan backup database, YAML, kredensial, daftar paket, unit dan status jaringan. Sediakan akses konsol lokal. Hindari memasang semua paket sekaligus di eMMC kecil.
@@ -44,22 +46,37 @@ Untuk AdGuard Home baru gunakan `adguard --archive AdGuardHome_linux_arm64.tar.g
 
 Untuk YAML yang sudah ada, pastikan cadangan DNS tersedia. Hentikan AdGuardHome sementara, jalankan dry-run dan apply `adguard`, lalu aktifkan kembali dan uji dari klien. Tambahkan `--blocklists` hanya bila ingin menambah 19 sumber asli dan belum memakai daftar gabungan. Periksa konsumsi RAM, jadwal pembaruan, pengecualian dan false positive. Upstream lama menjadi fallback sehingga permintaan dapat keluar lewat penyedia lama bila Unbound gagal. Split DNS dan upstream berbasis file memerlukan tinjauan manual.
 
-## Bot dan downloader
+## Pusat kredensial
 
-Buat /etc/all-ai sebagai root dengan izin 0700. Buat file baru sebagai root berizin 0600 lewat editor aman. Jangan memakai kredensial lama yang pernah diterbitkan.
-
-* `token` berisi token bot baru dan `owner` berisi ID pengguna Telegram numerik positif, masing-masing satu baris. Gunakan bot berbeda dari armbianbot. Setelah apply, jalankan `sudo systemctl enable --now ai-monitor`. Uji /status melalui chat pribadi pemilik dan pastikan akun lain diabaikan. Pendamping hanya membaca load dan ruang root.
-* `aria.conf` berisi satu baris rpc-secret= diikuti nilai acak minimal 32 karakter alfanumerik. Untuk membuatnya sekali tanpa menampilkan nilai gunakan perintah di bawah. Pastikan direktori /mnt/External/Downloads/IDM sudah tersedia pada USB atau mount jaringan dan dapat ditulis oleh USER. Gunakan akun khusus tanpa sudo, jangan beri pengguna lain hak menulis di direktori tersebut.
-* Setelah apply, uji `ai-download check` sebagai USER lalu `sudo systemctl enable --now ai-aria2`. Pakai `ai-download file URL`, `ai-download video URL`, `ai-download mp3 URL` atau `ai-download m4a URL`. Untuk UI dari komputer lain, teruskan kedua port lewat SSH dan gunakan koneksi WebSocket RPC localhost di AriaNg dengan rahasia lokal. Lindungi profil browser. Ambang ruang diperiksa saat mulai, bukan kuota berkelanjutan. Pantau kapasitas disk eksternal dan versi yt-dlp.
+Dari direktori repo di terminal lokal atau SSH tepercaya pada Armbian 24 ARM64, jalankan sebelum konfigurasi awal atau kapan pun ingin mengubah data. Jalankan dari checkout lengkap yang sudah ditinjau. Jangan kirim token, password, tautan login atau isi backup ke GitHub maupun chat.
 
 ```bash
-sudo /usr/bin/python3 -I - <<'PY'
-import os, secrets
-os.umask(0o077)
-with open('/etc/all-ai/aria.conf', 'x') as f:
-    f.write('rpc-secret=' + secrets.token_hex(32) + '\n')
-PY
+sudo bash ALL-AI --credentials --dry-run
+sudo bash ALL-AI --credentials
 ```
+
+Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pengubah sandi, login atau restart. Pilih nomor lalu isi kolom yang diperlukan. Saat mengetik rahasia, terminal tidak menampilkan apa pun. Ketik ulang nilai baru untuk konfirmasi. Enter mempertahankan nilai lama. Untuk setiap perubahan file, jawab **y** untuk menyimpan atau Enter untuk batal. Ketik **0** untuk keluar. Setiap penyimpanan terpisah. Status file tersedia tidak menjamin autentikasi berhasil.
+
+| Menu | Kapan dan bagaimana menggunakannya |
+|---|---|
+| 1 Telegram | Sebelum aktivasi ai-monitor, masukkan token dari BotFather dan ID pengguna pemilik positif. Gunakan bot baru terpisah dari armbianbot. Untuk hanya mengganti ID, tekan Enter pada token. File token dan owner. |
+| 2 Aria2 RPC | Sebelum aktivasi ai-aria2. Pilih y untuk nilai acak 256 bit. Bila memakai AriaNg, lebih praktis memilih Enter dan memasukkan rahasia dari pengelola sandi sendiri, 32–256 huruf, angka, tanda minus atau garis bawah. Gunakan nilai sama pada klien. Nilai acak tidak ditampilkan kembali. File aria.conf. |
+| 3 Cloudflare Tunnel | Gunakan token untuk tunnel yang dikelola dari dashboard. Simpan sebelum `--apply cloudflared`. File tunnel dibaca ai-cloudflared melalui LoadCredential dan --token-file. Setelah apply, jalankan `sudo systemctl enable --now ai-cloudflared`. Unit cloudflared lama memblokir setup kedua, gunakan pengelolaan resmi untuk tunnel lama. |
+| 4 Akun dan jaringan | Sebelum apply, tinjau IP/prefix dan gateway terdeteksi. Simpan nama akun Linux biasa yang sudah ada untuk Samba/downloader dan IP bind aplikasi web, NES serta opsi JetDirect. File profile.json. Pilihan --user dan --bind manual lebih diutamakan. Default profil hanya untuk konfigurasi baru. Tidak mengubah akun Linux, alamat interface, DHCP, unit yang sudah ditulis atau rute. |
+| 5 Samba | Setelah paket Samba dipasang, pilih akun Linux biasa. Setelah konfirmasi, smbpasswd -a meminta password langsung, membuat atau mengubah akun Samba saja. Tidak ada salinan password di ALL-AI. |
+| 6 AdGuard Home | Akun pertama melalui wizard resmi. Untuk ganti sandi akun lama, siapkan DNS alternatif dan hentikan AdGuardHome saat pemeliharaan. Pilih nama akun dan masukkan 12–72 byte. Perlu python3-bcrypt dan python3-yaml dari `--prepare adguard`. Hanya hash bcrypt akun tersebut yang diganti di YAML milik root berizin privat. Nyalakan kembali setelah selesai, termasuk bila batal, lalu cek login dan DNS. |
+| 7 Tailscale | Memanggil tailscale login setelah persetujuan. Ikuti autentikasi vendor di browser. Pastikan jalur konsol cadangan tersedia dan cek kembali SSH serta rute. |
+| 8 Shinobi dan database | Panduan menuju installer dan panel resmi. Akun tetap dikelola di Shinobi dan oleh administrator database. Wizard tidak mengubah installer atau menyimpan sandi database. |
+
+Wizard membuat /etc/all-ai berizin 0700 dan file lokal root 0600. Nilai lokal disimpan sebagai teks yang hanya dapat dibaca root, bukan dienkripsi saat tersimpan. File symlink, file dengan beberapa hard link, format yang tidak dikenal atau izin longgar harus diperiksa pemilik terlebih dahulu. Jangan gunakan folder ini untuk file publik.
+
+Jika unit terkait aktif, wizard menawarkan restart hanya pada unit tersebut. Tunda bila unduhan atau koneksi sedang digunakan. Perubahan berlaku saat unit mulai ulang. Jika login gagal, gunakan ID transaksi untuk memulihkan file lalu muat ulang unit terkait. Backup privat di /var/backups/all-ai dapat berisi nilai lama. Rollback file tidak bisa mengembalikan token yang sudah dicabut penyedia, akun Samba atau sesi Tailscale. Rotasi token di penyedia lalu masukkan token baru di wizard.
+
+## Aktivasi bot dan downloader
+
+* Setelah `--apply telegram`, jalankan `sudo systemctl enable --now ai-monitor`. Uji /status melalui chat pribadi pemilik dan pastikan akun lain diabaikan. Pendamping hanya membaca load dan ruang root.
+* Sebelum `--apply downloader`, pastikan /mnt/External/Downloads/IDM tersedia pada USB atau mount jaringan dan dapat ditulis oleh akun yang dipilih. Gunakan akun khusus tanpa sudo, jangan beri pengguna lain hak menulis di direktori tersebut.
+* Setelah apply, uji `ai-download check` sebagai USER lalu `sudo systemctl enable --now ai-aria2`. Pakai `ai-download file URL`, `ai-download video URL`, `ai-download mp3 URL` atau `ai-download m4a URL`. Untuk UI dari komputer lain, teruskan kedua port lewat SSH dan gunakan koneksi WebSocket RPC localhost di AriaNg dengan rahasia lokal. Lindungi profil browser. Ambang ruang diperiksa saat mulai, bukan kuota berkelanjutan. Pantau kapasitas disk eksternal dan versi yt-dlp.
 
 ## Vendor dan Shinobi
 

@@ -34,17 +34,18 @@ Sampel diambil dari URL installer saat peninjauan. Tidak menyertakan isi skrip a
 | Sembilan skrip eksternal (Jetdirect, AdGuard, Tailscale, Ookla, bootstrap Shinobi, start, now dan dua jalur Ubuntu) | bash -n lulus, ShellCheck mode Bash 44 diagnostik. AST Python Telegram dan node --check untuk loader lulus. |
 | ALL-AI, moc432, download | bash -n dan ShellCheck lulus tanpa diagnostik. Audit CLI berjalan dan mendeteksi 8085 terpakai. Dry-run native ditolak sesuai penjagaan OS. |
 | AI.d/test.py | 15 tes lulus. Termasuk mock dry-run ARM64, konflik port, UUID, fallback dan split DNS, hak akses, daftar game, simulasi downloader, penolakan mutasi paket dan rollback dengan kegagalan yang disengaja. |
-| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 560 paket baru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Ubuntu belum diuji. |
+| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 562 paket baru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Ubuntu belum diuji. |
 | AI.d/test_audio.py | aplay virtual 48 kHz, Rubber Band 3.1.2 stereo, keluaran file menggantikan Pulse. Nada 440 Hz dengan modulasi 120 BPM terukur 432 Hz dan 120 BPM kedua kanal. Uji bagian tengah enam detik, bukan latensi akhir. |
 | nginx -t dan unbound-checkconf | Lulus untuk vhost web dan NES dalam konfigurasi minimal dengan lokasi sementara serta fragmen resolver dengan direktori dan user uji. |
 | systemd, MOCP | Verifikasi systemd sistem terblokir /run/systemd read-only. Mode user tidak mendukung DynamicUser. Binary mocp menampilkan versi, sesi pemutaran belum berhasil karena plugin decoder tidak ditemukan pada lokasi ekstraksi lokal. |
 
-Ulangi dari checkout dengan ShellCheck, python3-yaml, NumPy, alsa-utils, libasound2-plugins dan rubberband-ladspa.
+Ulangi dari checkout dengan ShellCheck, python3-bcrypt, python3-yaml, NumPy, alsa-utils, libasound2-plugins dan rubberband-ladspa.
 
 ```bash
 for f in ALL-AI AI.d/moc432 AI.d/download; do bash -n "$f" || exit 1; done
 shellcheck ALL-AI AI.d/moc432 AI.d/download
 /usr/bin/python3 -B AI.d/test.py
+/usr/bin/python3 -B AI.d/test_credentials.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
@@ -57,3 +58,11 @@ bash ALL-AI --audit
 4. Ukur CPU, RAM, suhu, jaringan, I/O eMMC, underrun audio, throughput SMB dan pertumbuhan log selama sekurangnya 24 jam dengan beban representatif. Belum ada bukti penghematan atau stabilitas produksi.
 
 Lihat [petunjuk instalasi dan rollback](README.md). Jangan mengandalkan rollback file sebagai pengganti image dan backup aplikasi.
+
+## Pembaruan pusat kredensial
+
+Menu `--credentials` dan `--credentials --dry-run` menggunakan transaksi file yang sama dengan installer. Integrasi AdGuard menambahkan python3-bcrypt pada simulasi APT terbaru. Unit opsional ai-cloudflared memerlukan dukungan --token-file. Layanan lama dipertahankan.
+
+Sembilan tes di test_credentials.py lulus di direktori sementara. Cakupan meliputi rotasi Telegram, rollback, pembatalan, simulasi, format input, izin, symlink, rahasia Aria2, profil, pemanggilan alat resmi, penolakan tunnel ganda dan penggantian hash bcrypt AdGuard. Uji pseudo-terminal terpisah dengan data sementara memeriksa input tersembunyi dan penyimpanan dua file Telegram tanpa kebocoran nilai ke keluaran terminal. Pemeriksaan systemd, hak root, proses vendor dan validasi binary AdGuard pada tes ini disimulasikan.
+
+Belum ada autentikasi sungguhan, pemakaian token produksi atau pengujian pada perangkat. Uji manual masih diperlukan untuk restart dan rollback unit, koneksi tunnel, RPC, login dari klien, izin pada filesystem target dan pemulihan DNS.
