@@ -44,9 +44,12 @@
 #   /devices memakai cache ip neigh, /run hanya perintah bot.
 #   /speedtest memakai Ookla jika disetujui saat instalasi. Alternatifnya CLI
 #   yang tersedia. N/A berarti nilai tidak dilaporkan. Hasil memuat IP publik.
-# - REFRESH: cache aplikasi setiap 5 jam. clean-emmc, clean-yt, restart-dns,
-#   refresh-web terpisah. Tidak mengosongkan database AdGuard, antrean CUPS,
-#   Trash, cache sistem atau swapfile. Tidak menghapus file unduhan pengguna.
+# - REFRESH: satu timer untuk perawatan aplikasi setiap 5 jam. Opsi sudo ai refresh
+#   memulihkan unit aktif saat boot yang gagal (AI, DNS, Samba, CUPS, Nginx),
+#   membersihkan cache APT usang dan membatasi arsip journal lokal ke 64 MiB.
+#   Hanya jadwal bawaan REFRESH lama yang diganti setelah persetujuan dan backup.
+#   Tidak menghapus unduhan, invoice, database, antrean cetak, swap atau data SMB.
+#   clean-emmc, clean-yt, restart-dns dan refresh-web tetap tersedia manual.
 # - n8n-SQL, Node.js, PM2, LibreOffice tidak diperlukan. sudo ai legacy bersifat
 #   opsional untuk instalasi sebelumnya. Periksa juga cron dan layanan lama.
 #   Tidak ada migrasi otomatis DB n8n, data Mapping, SSH atau riwayat Property.
@@ -109,6 +112,28 @@ def program(name, *args):
     return [sys.executable, "-B", str(CODE / (name + ".py")), *args]
 
 
+def maintenance_status():
+    try:
+        active = run(["systemctl", "is-active", "ai-maintenance.timer"], 5) == "active"
+    except (OSError, subprocess.SubprocessError):
+        active = False
+    if not active:
+        return "REFRESH • Jadwal tidak aktif atau tidak terbaca"
+    try:
+        if (
+            run(["systemctl", "show", "-p", "ActiveState", "--value", "ai-maintenance.service"], 5)
+            == "failed"
+        ):
+            return "REFRESH • Pemeriksaan terakhir gagal. Jalankan sudo ai doctor."
+    except (OSError, subprocess.SubprocessError):
+        return "REFRESH • Status pemeriksaan tidak terbaca"
+    try:
+        last = Path("/run/ai-native-refresh.txt").read_text().strip()
+    except OSError:
+        last = "Menunggu pemeriksaan pertama"
+    return "REFRESH • Jadwal aktif tiap 5 jam\n" + last
+
+
 def status():
     import psutil
 
@@ -120,7 +145,7 @@ def status():
     return (
         f"Uptime {(time.time()-psutil.boot_time())/3600:.1f} jam • CPU {psutil.cpu_percent(.3)}%\n"
         f"RAM bebas {vm.available//1048576}/{vm.total//1048576} MiB • swap {psutil.swap_memory().percent}%\n"
-        f"Disk bebas {disk.free//1048576} MiB • suhu {int(temp.read_text())/1000 if temp else '?'} °C\nOCR {jobs}"
+        f"Disk bebas {disk.free//1048576} MiB • suhu {int(temp.read_text())/1000 if temp else '?'} °C\nOCR {jobs}\n{maintenance_status()}"
     )
 
 
@@ -391,6 +416,8 @@ def cleanup(all_files=False):
         ("cache", "*.tmp", 1),
     ]:
         root = HOME / folder
+        if not root.is_dir() or root.resolve() != root or root.stat().st_dev != HOME.stat().st_dev:
+            continue
         for f in root.glob(pattern):
             if f.is_symlink() or f.stat().st_dev != HOME.stat().st_dev:
                 continue
@@ -4761,6 +4788,219 @@ def main():
 if __name__ == "__main__":
     main()
 AI_CODE_END
+    cat >"$dest/refresh.py" <<'AI_CODE_END'
+"""Optional STB maintenance. Run isolated from app configuration and user files."""
+
+import datetime
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FLAG = Path("/etc/ai-native/refresh.enabled")
+REPORT = Path("/run/ai-native-refresh.txt")
+BACKUPS = Path("/var/backups/ai-native")
+OLD_LINE = b"0 */5 * * * /bin/bash /root/cleanup.sh --auto >> /var/log/cleanup-stb.log 2>&1"
+UNITS = (
+    "ai-bot.service",
+    "ai-tunnel.service",
+    "ai-drive.timer",
+    "ai-worker.path",
+    "ai-property.timer",
+    "unbound.service",
+    "AdGuardHome.service",
+    "smbd.service",
+    "nmbd.service",
+    "cups.service",
+    "nginx.service",
+)
+CONFLICT = {"ai-bot.service": "armbianbot.service", "ai-tunnel.service": "cloudflared.service"}
+
+
+def run(*args, data=None, timeout=20):
+    return subprocess.run(
+        args,
+        input=data,
+        capture_output=True,
+        cwd="/",
+        timeout=timeout,
+        env={
+            "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": "/root",
+            "LC_ALL": "C",
+            "TZ": "Asia/Jakarta",
+        },
+    )
+
+
+def cron():
+    if not Path("/usr/bin/crontab").is_file():
+        return b""
+    result = run("/usr/bin/crontab", "-l")
+    if result.returncode and b"no crontab for root" not in result.stderr:
+        raise RuntimeError("crontab tidak dapat dibaca")
+    return result.stdout
+
+
+def legacy(lines):
+    return [
+        line
+        for line in lines.splitlines()
+        if not line.lstrip().startswith(b"#")
+        and re.search(rb"/root/cleanup\.sh|(?:^|[/\s])clean-stb(?:\s|$)", line)
+    ]
+
+
+def setup():
+    original = cron()
+    jobs = legacy(original)
+    if any(line.strip() != OLD_LINE for line in jobs):
+        print("Jadwal REFRESH khusus terdeteksi. Jadwal lama dipertahankan, REFRESH tambahan dilewati.")
+        return
+    if FLAG.exists() and not jobs:
+        return
+    if not sys.stdin.isatty():
+        print("Pengaturan REFRESH tidak diubah. Jalankan sudo ai refresh untuk mengaktifkan.")
+        return
+    print("REFRESH tiap 5 jam — pulihkan layanan yang gagal, bersihkan cache paket usang")
+    print("dan batasi arsip log sistem lokal hingga 64 MiB. Unduhan dan invoice tetap disimpan.")
+    if jobs:
+        print("Jadwal REFRESH lama akan dicadangkan dan diganti dengan satu jadwal AI Native.")
+    if input("Aktifkan REFRESH otomatis? [y/T] ").strip().lower() not in ("y", "ya", "yes"):
+        print("Pembersihan aplikasi tetap berjalan seperti sebelumnya.")
+        return
+    if jobs:
+        with tempfile.NamedTemporaryFile(dir=BACKUPS, prefix="cron-before-refresh-", delete=False) as f:
+            f.write(original)
+            print("Cadangan jadwal lama:", f.name)
+        other = b"".join(line for line in original.splitlines(keepends=True) if line.strip() != OLD_LINE)
+        if cron() != original:
+            raise RuntimeError("jadwal berubah")
+        # The legacy guard keeps system maintenance paused until cron migration succeeds.
+        FLAG.touch(mode=0o600)
+        if run("/usr/bin/crontab", "-", data=other).returncode:
+            raise RuntimeError("gagal mengganti jadwal lama")
+    else:
+        FLAG.touch(mode=0o600)
+
+
+def recover():
+    result = run("systemctl", "show", "--property=Id,UnitFileState,ActiveState", *UNITS)
+    if not result.stdout.strip():
+        raise RuntimeError("systemd tidak dapat dibaca")
+    restored, failed = [], []
+    checked = set()
+    for block in result.stdout.decode().strip().split("\n\n"):
+        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        name = props.get("Id")
+        if name not in UNITS or name in checked:
+            continue
+        checked.add(name)
+        if props.get("ActiveState") != "failed" or props.get("UnitFileState") != "enabled":
+            continue
+        if name in CONFLICT and run("systemctl", "is-active", "--quiet", CONFLICT[name]).returncode == 0:
+            failed.append(name + " (layanan lain aktif)")
+            continue
+        try:
+            if (
+                run("systemctl", "start", name, timeout=45).returncode == 0
+                and run("systemctl", "is-active", "--quiet", name).returncode == 0
+            ):
+                restored.append(name)
+            else:
+                failed.append(name)
+        except (OSError, subprocess.SubprocessError):
+            failed.append(name)
+    if not checked:
+        raise RuntimeError("status layanan tidak tersedia")
+    return restored, failed
+
+
+def local(path):
+    # Skip separate filesystems, bind mounts, symlinks and remote storage.
+    try:
+        if path.resolve(strict=True) != path or not path.is_dir():
+            return False
+        if path.stat().st_dev != Path("/").stat().st_dev:
+            return False
+        mounts = {line.split()[4] for line in Path("/proc/self/mountinfo").read_text().splitlines()}
+        return not any(str(p) in mounts for p in (path, *path.parents) if p != Path("/"))
+    except (OSError, RuntimeError, ValueError, IndexError):
+        return False
+
+
+def clean_system():
+    errors = []
+    archives = Path("/var/cache/apt/archives")
+    if local(archives) and local(archives / "partial"):
+        result = run(
+            "apt-get",
+            "-q",
+            "--no-remove",
+            "-o",
+            "Dir::Cache::archives=/var/cache/apt/archives/",
+            "autoclean",
+            timeout=90,
+        )
+        if result.returncode:
+            errors.append("cache APT")
+    machine = Path("/etc/machine-id").read_text().strip()
+    if re.fullmatch("[0-9a-f]{32}", machine):
+        journal = Path("/var/log/journal") / machine
+        if (
+            local(journal)
+            and run(
+                "journalctl", "--directory=" + str(journal), "--vacuum-size=64M", timeout=45
+            ).returncode
+        ):
+            errors.append("arsip log")
+    return errors
+
+
+def save_report(message):
+    text = datetime.datetime.now().strftime("%d/%m %H:%M") + " • " + message
+    print("REFRESH", text, flush=True)
+    with tempfile.NamedTemporaryFile("w", dir=REPORT.parent, delete=False) as f:
+        f.write(text)
+        os.fchmod(f.fileno(), 0o644)
+    os.replace(f.name, REPORT)
+
+
+def maintain():
+    if not FLAG.is_file():
+        save_report("Hanya perawatan aplikasi")
+        return
+    if legacy(cron()):
+        save_report("Jadwal lama terdeteksi. REFRESH tambahan dilewati.")
+        return
+    before = shutil.disk_usage("/").free
+    restored, errors = recover()
+    try:
+        errors.extend(clean_system())
+    except (OSError, subprocess.SubprocessError):
+        errors.append("pembersihan eMMC")
+    freed = max(0, shutil.disk_usage("/").free - before) // 1048576
+    msg = ("Perlu diperiksa: " + ", ".join(errors)) if errors else "OK"
+    if restored:
+        msg += " • Pulih: " + ", ".join(restored)
+    save_report(msg + f" • Ruang bertambah {freed} MiB")
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--setup"]:
+            setup()
+        elif not sys.argv[1:]:
+            maintain()
+    except (OSError, RuntimeError, EOFError, subprocess.SubprocessError) as exc:
+        print("REFRESH gagal", type(exc).__name__, flush=True)
+        if not sys.argv[1:]:
+            save_report("Perlu diperiksa dengan sudo ai doctor")
+        sys.exit(1)
+AI_CODE_END
     cat >"$dest/xlsx_append.py" <<'AI_CODE_END'
 """Append one invoice, preserving drawings, relationships and other XLSX parts."""
 
@@ -5126,6 +5366,8 @@ units(){
     timer drive '*-*-* *:00/5:00'
     unit property oneshot "$P -B $L/apps.py property"
     unit maintenance oneshot "$P -B $L/apps.py cleanup"
+    # Only the fixed, isolated system maintenance step runs as root.
+    echo "ExecStartPost=+$P -I -B $L/refresh.py" >>"$U/ai-maintenance.service"
     printf '[Timer]\nOnBootSec=15min\nOnUnitActiveSec=5h\n[Install]\nWantedBy=timers.target\n' >"$U/ai-maintenance.timer"
     if [[ -n $hour ]]; then timer property "*-*-* $hour:00:00 Asia/Jakarta"; fi
     if [[ $cloud_enable == 1 ]]; then
@@ -5299,6 +5541,7 @@ if safe:
     done
     trap - EXIT
     activate
+    enable_refresh
     app doctor
     if systemctl is-enabled --quiet armbianbot.service 2>/dev/null; then
         echo 'Bot lama terdeteksi. Jika memakai token yang sama, hentikan dan nonaktifkan armbianbot lalu jalankan sudo ai restart.'
@@ -5348,6 +5591,22 @@ legacy(){
         if [[ $reply == HAPUS ]]; then apt-get remove "${packages[@]}"; fi
     fi
 }
+enable_refresh(){
+    if ! "$P" -I -B "$L/refresh.py" --setup; then
+        echo "Pengaturan REFRESH gagal. Cek sudo ai doctor." >&2
+        return 0
+    fi
+    if [[ -f $E/refresh.enabled ]]; then
+        if systemctl is-active --quiet ai-maintenance.timer && systemctl start ai-maintenance.service; then
+            if [[ -r /run/ai-native-refresh.txt ]]; then
+                echo "REFRESH $(cat /run/ai-native-refresh.txt)"
+            fi
+            systemctl list-timers ai-maintenance.timer --no-pager
+        else
+            echo "Periksa REFRESH dengan sudo ai doctor." >&2
+        fi
+    fi
+}
 refresh(){
     case "$1" in
         refresh-web) nginx -t && systemctl reload nginx ;;
@@ -5382,6 +5641,7 @@ bash AI-Native.sh check | selftest (offline, sesudah dependensi dipasang)
 sudo ai audit | status | config | restart | logs | doctor [online] | retry [job ID]
 sudo ai config nano   (edit salinan privat, cek sebelum diterapkan)
 sudo ai backup | restore NAMA.tar.gz | rollback | update /path/AI-Native.sh
+sudo ai refresh (aktifkan dan jalankan REFRESH sekarang)
 sudo ai cleanup [all] | refresh-web | restart-dns | clean-yt | clean-emmc
 sudo ai denah [--sumber osm|auto|gemini] -- "-6.38,106.74" 4
 sudo ai cari "-6.38 106.74 1000" | iklan mulai [opsi] | iklan status|excel|log|henti|tes|hasil|ulang
@@ -5917,6 +6177,149 @@ class Tests(unittest.TestCase):
     def bot_message(self, text):
         return {"message": {"chat": {"id": 3}, "from": {"id": 3}, "text": text, "message_id": 44}}
 
+    def test_refresh_recovery(self):
+        import refresh
+
+        def unit(name, state, mode="enabled"):
+            return f"Id={name}\nActiveState={state}\nUnitFileState={mode}"
+
+        blocks = [
+            unit("smbd.service", "failed"),
+            unit("smbd.service", "failed"),
+            unit("ai-drive.timer", "failed"),
+            unit("ai-tunnel.service", "failed"),
+            unit("ai-bot.service", "active"),
+            unit("cups.service", "inactive"),
+            unit("nginx.service", "failed", "disabled"),
+            unit("ai-worker.service", "inactive", "static"),
+            unit("unbound.service", "failed", "masked"),
+            unit("other.service", "failed"),
+        ]
+
+        def run(*args, **kw):
+            if args[1] == "show":
+                return Mock(stdout="\n\n".join(blocks).encode())
+            return Mock(returncode=int(args[1] == "start" and args[-1] == "ai-drive.timer"))
+
+        with patch.object(refresh, "run", side_effect=run) as calls:
+            ok, failed = refresh.recover()
+            self.assertEqual(ok, ["smbd.service"])
+            self.assertEqual(len(failed), 2)
+            self.assertEqual(
+                [c.args[2] for c in calls.call_args_list if c.args[1] == "start"],
+                ["smbd.service", "ai-drive.timer"],
+            )
+
+    def test_refresh_migration(self):
+        import refresh
+
+        flag = root / "migrate.enabled"
+        other = b"15 4 * * * /bin/true\n# /root/cleanup.sh\n"
+        original = other + refresh.OLD_LINE + b"\n"
+        with (
+            patch.object(refresh, "cron", return_value=original) as crons,
+            patch.object(refresh, "FLAG", flag),
+            patch.object(refresh, "BACKUPS", root),
+            patch.object(refresh.sys.stdin, "isatty", return_value=True),
+            patch("builtins.input", side_effect=["n", "y"]) as prompt,
+            patch.object(refresh, "run", return_value=Mock(returncode=0)) as run,
+        ):
+            refresh.setup()
+            self.assertFalse(flag.exists())
+            run.assert_not_called()
+            refresh.setup()
+            self.assertTrue(flag.exists())
+            self.assertEqual(next(root.glob("cron-before-refresh-*")).read_bytes(), original)
+            run.assert_called_once_with("/usr/bin/crontab", "-", data=other)
+            crons.return_value = other
+            refresh.setup()
+            crons.return_value = b"20 2 * * * /root/cleanup.sh --custom\n"
+            refresh.setup()
+            self.assertEqual(prompt.call_count, 2)
+            self.assertEqual(run.call_count, 1)
+
+    def test_refresh_report(self):
+        import refresh
+
+        flag = root / "refresh-test.enabled"
+        report = root / "refresh-test.txt"
+        with (
+            patch.object(refresh, "FLAG", flag),
+            patch.object(refresh, "REPORT", report),
+            patch.object(refresh, "cron", return_value=refresh.OLD_LINE) as cron,
+            patch.object(refresh, "recover", return_value=(["smbd.service"], [])) as recover,
+            patch.object(refresh, "clean_system", return_value=[]) as clean,
+        ):
+            refresh.maintain()
+            self.assertIn("Hanya perawatan aplikasi", report.read_text())
+            flag.touch()
+            refresh.maintain()
+            self.assertIn("dilewati", report.read_text())
+            clean.assert_not_called()
+            recover.assert_not_called()
+            cron.return_value = b""
+            refresh.maintain()
+            self.assertIn("OK • Pulih: smbd.service", report.read_text())
+            clean.assert_called_once()
+            recover.assert_called_once()
+            self.assertEqual(report.stat().st_mode & 511, 420)
+
+    def test_refresh_local_only(self):
+        import refresh
+
+        with (
+            patch.object(refresh, "run", return_value=Mock(returncode=0)) as run,
+            patch.object(Path, "read_text", return_value="a" * 32),
+            patch.object(refresh, "local", return_value=False) as local,
+        ):
+            self.assertEqual(refresh.clean_system(), [])
+            run.assert_not_called()
+            local.return_value = True
+            refresh.clean_system()
+            self.assertEqual([call.args[0] for call in run.call_args_list], ["apt-get", "journalctl"])
+            self.assertIn("autoclean", run.call_args_list[0].args)
+            self.assertIn("--no-remove", run.call_args_list[0].args)
+            self.assertIn("--vacuum-size=64M", run.call_args_list[1].args)
+        with tempfile.TemporaryDirectory(dir=root) as d:
+            p = Path(d)
+            (p / "outside").mkdir()
+            (p / "cache").symlink_to(p / "outside")
+            self.assertFalse(refresh.local(p / "cache"))
+            with patch.object(Path, "read_text", return_value="42 41 0:13 / " + str(p) + " rw"):
+                self.assertFalse(refresh.local(p / "outside"))
+
+    def test_refresh_app_files(self):
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            home = Path(tmp)
+            (home / "cache").mkdir()
+            (home / "denah").mkdir()
+            (home / "mapping").mkdir()
+            (home / "external").mkdir()
+            (home / "mapping/log").symlink_to(home / "external")
+            for path in ["cache/old.tmp", "cache/keep.xlsx", "external/file.log.1", "state.sqlite"]:
+                item = home / path
+                item.write_bytes(b"fixture")
+                os.utime(item, (1, 1))
+            (home / "cache/new.tmp").touch()
+            (home / "cache/link.tmp").symlink_to(home / "state.sqlite")
+            with patch.object(apps, "HOME", home), patch.object(apps, "status", return_value=""):
+                apps.cleanup()
+            self.assertFalse((home / "cache/old.tmp").exists())
+            for path in ["cache/new.tmp", "cache/keep.xlsx", "external/file.log.1", "state.sqlite", "cache/link.tmp"]:
+                self.assertTrue((home / path).exists())
+
+    def test_refresh_detail(self):
+        with patch.object(apps, "run", side_effect=["active", "failed"]):
+            self.assertIn("terakhir gagal", apps.maintenance_status())
+        with (
+            patch.object(apps, "run", return_value="active"),
+            patch.object(Path, "read_text", return_value="16/12 13:00 • OK"),
+        ):
+            self.assertIn("aktif tiap 5 jam", apps.maintenance_status())
+            self.assertIn("13:00 • OK", apps.maintenance_status())
+        with patch.object(apps, "run", side_effect=OSError()):
+            self.assertIn("tidak aktif", apps.maintenance_status())
+
     def test_speedtest_telegram(self):
         data = dict(
             download={"bandwidth": 6242500},
@@ -6163,10 +6566,13 @@ esac
 (( EUID==0 )) || die 'Jalankan dengan sudo'
 cd /
 case $cmd in
-    install|backup|restore|restart|rollback|legacy) admin_lock ;;
+    install|backup|restore|restart|rollback|legacy|refresh) admin_lock ;;
 esac
 case "$cmd" in
     install) install_native ;;
+    refresh)
+        systemctl enable --now ai-maintenance.timer
+        enable_refresh ;;
     tune) tune "${1:-off}" ;;
     update)
         [[ ${1:-} == /* && -f $1 ]] || die 'Berikan path absolut installer lokal'
@@ -6180,6 +6586,7 @@ case "$cmd" in
     status|doctor)
         hardware
         app "$cmd" "$@"
+        systemctl list-timers --all ai-maintenance.timer --no-pager
         systemctl list-units --all 'ai-*.service' 'ai-*.timer' 'ai-*.path' --no-pager
         if [[ $cmd == doctor ]]; then
             systemctl --failed --no-pager
