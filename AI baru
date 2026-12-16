@@ -63,8 +63,9 @@
 # Deduplikasi SHA256 + vendor/nomor. Nominal berbeda ditahan untuk ditinjau.
 # Hindari pengeditan bersamaan. Pemeriksaan versi, If-Match dan checksum tidak
 # menggantikan backup. Salinan sebelumnya di /var/lib/ai-native/previous.xlsx.
-# File kompleks atau besar (>20 MiB, isi ZIP >32 MiB) diblokir. Gunakan workbook
-# tabel sederhana. Fitur Excel nonstandar bisa berubah saat disimpan openpyxl.
+# Salinan sebelum penambahan pertama di /var/lib/ai-native/before-first-append.xlsx.
+# Gambar dan grafik dipertahankan. Antrean "complex workbook" dilanjutkan otomatis.
+# Batas Excel 20 MiB, isi ZIP 32 MiB. Hindari makro, tanda tangan dan proteksi sheet.
 # ai doctor menampilkan masalah. Setelah koreksi, ai retry ID memulai lagi job
 # hold. Untuk gagal validasi, koreksi lalu unggah ulang. Notifikasi Telegram
 # bisa terkirim dua kali jika koneksi terputus tepat setelah Telegram menerima.
@@ -636,7 +637,7 @@ def main(cmd, *args):
     elif cmd == "doctor":
         import importlib
 
-        for mod in "openpyxl requests bs4 PIL matplotlib defusedxml psutil sqlite3".split():
+        for mod in "openpyxl lxml.etree requests bs4 PIL matplotlib defusedxml psutil sqlite3".split():
             importlib.import_module(mod)
         con = db()
         if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -2570,7 +2571,7 @@ AI_CODE_END
 """Single-writer invoice queue. Network side effects are reconciled on retry."""
 
 import base64, io
-import zipfile, math, unicodedata
+import math, unicodedata
 from core import (
     C,
     HOME,
@@ -2854,6 +2855,9 @@ class Drive:
         if fid:
             if self.meta(fid)["etag"] != m["etag"]:
                 raise Later("book changed")
+            before = HOME / "before-first-append.xlsx"
+            if not before.exists():
+                atomic(before, old)
             atomic(HOME / "previous.xlsx", old)
             self.call(
                 "PUT",
@@ -2930,39 +2934,7 @@ def workbook(old, j):
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    if old:
-        with zipfile.ZipFile(io.BytesIO(old)) as z:
-            if sum(f.file_size for f in z.infolist()) > 32 * 1024**2:
-                raise Later("large workbook")
-            if any(
-                n.startswith(
-                    ("xl/drawings/", "xl/embeddings/", "xl/pivot", "xl/externalLinks/", "xl/vba")
-                )
-                for n in z.namelist()
-            ):
-                raise Later("complex workbook")
-        wb = load_workbook(io.BytesIO(old))
-        sheets = [s for s in wb if [c.value for c in s[1]][:14] == HEAD]
-        if len(sheets) != 1:
-            raise Later("check columns")
-        ws = sheets[0]
-    else:
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "Invoice"
-        ws.append(HEAD)
-        ws.freeze_panes = "C2"
-        for cell, width in zip(ws[1], [32, 24, 22, 46, 16, 16, 16, 13, 20, 18, 18, 20, 22, 44]):
-            cell.font = Font(color="FFFFFF", bold=True)
-            cell.fill = PatternFill("solid", fgColor="155362")
-            ws.column_dimensions[get_column_letter(cell.column)].width = width
     d = json.loads(j["payload"])
-    key = tuple(norm(d[k]) for k in HEAD[:2])
-    for row in ws.iter_rows(min_row=2, max_col=12, values_only=True):
-        if tuple(norm(x) for x in row[:2]) == key:
-            if row[11] is not None and row[11] != d[HEAD[11]]:
-                raise Later("duplicate amount mismatch")
-            return None, "Duplikat atau sudah tersimpan"
     now = dt.datetime.fromtimestamp(j["created"], WIB)
     values = [d.get(k) for k in HEAD]
     values[4:7] = [
@@ -2971,6 +2943,19 @@ def workbook(old, j):
         now.time().replace(microsecond=0),
     ]
     values[12:] = [values[12] or C["PROCEED_BY"], j["name"]]
+    if old is not None:
+        from xlsx_append import append_existing
+
+        return append_existing(old, HEAD, values, norm)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Invoice"
+    ws.append(HEAD)
+    ws.freeze_panes = "C2"
+    for cell, width in zip(ws[1], [32, 24, 22, 46, 16, 16, 16, 13, 20, 18, 18, 20, 22, 44]):
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.fill = PatternFill("solid", fgColor="155362")
+        ws.column_dimensions[get_column_letter(cell.column)].width = width
     ws.append(values)
     for cell in ws[ws.max_row][:14]:
         if isinstance(cell.value, str):
@@ -2981,13 +2966,7 @@ def workbook(old, j):
             cell.number_format = "hh:mm:ss"
         if 9 <= cell.column <= 12:
             cell.number_format = "#,##0.00"
-    if not old or ws.auto_filter.ref:
-        ws.auto_filter.ref = "A1:N" + str(ws.max_row)
-    for table in ws.tables.values():
-        if table.ref == "A1:N" + str(ws.max_row - 1):
-            table.ref = "A1:N" + str(ws.max_row)
-            if table.autoFilter:
-                table.autoFilter.ref = table.ref
+    ws.auto_filter.ref = "A1:N" + str(ws.max_row)
     out = io.BytesIO()
     wb.save(out)
     out.seek(0)
@@ -3052,6 +3031,15 @@ def work(scan=False):
                 (HOME / "wake").touch()
             return
         with lock("writer"):
+            # Only the old workbook guard used this error. Keep OCR results and other holds intact.
+            resumed = con.execute(
+                """UPDATE jobs SET state='write',due=0,tries=0,error=NULL
+                   WHERE payload IS NOT NULL AND (
+                     (state='write' AND error='complex workbook') OR
+                     (state='hold' AND error='write:complex workbook'))"""
+            ).rowcount
+            if resumed:
+                print("OCR melanjutkan penulisan Excel:", resumed, flush=True)
             drain(con, d)
 
 
@@ -4689,6 +4677,206 @@ def main():
 if __name__ == "__main__":
     main()
 AI_CODE_END
+    cat >"$dest/xlsx_append.py" <<'AI_CODE_END'
+"""Append one invoice, preserving drawings, relationships and other XLSX parts."""
+
+import datetime as dt
+import io
+import posixpath
+import zipfile
+from contextlib import closing
+from lxml import etree as xml
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter, range_boundaries, quote_sheetname
+from openpyxl.utils.datetime import to_excel
+from core import Later
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+MAX_SIZE = 32 * 1024**2
+
+
+def parse(archive, name):
+    parser = xml.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    root = xml.fromstring(archive.read(name), parser)
+    if root.getroottree().docinfo.doctype:
+        raise Later("unsupported XML")
+    return root
+
+
+def serialize(root):
+    return xml.tostring(root.getroottree(), encoding="UTF-8", xml_declaration=True)
+
+
+def styles(archive, updates):
+    path = "xl/styles.xml"
+    root = parse(archive, path)
+    xfs = root.find(NS + "cellXfs")
+    if xfs is None or not len(xfs):
+        raise Later("check Excel styles")
+    formats = root.find(NS + "numFmts")
+    if formats is None:
+        formats = xml.Element(NS + "numFmts")
+        root.insert(0, formats)
+    custom = {int(f.get("numFmtId")): f.get("formatCode") for f in formats.findall(NS + "numFmt")}
+    date_id = next((k for k, v in custom.items() if v == "dd/mm/yyyy"), None)
+    if date_id is None:
+        date_id = max([163, *custom]) + 1
+        xml.SubElement(formats, NS + "numFmt", numFmtId=str(date_id), formatCode="dd/mm/yyyy")
+        formats.set("count", str(len(formats)))
+    result = {}
+    for fmt, columns in [(date_id, (5, 6)), (21, (7,)), (4, (9, 10, 11, 12))]:
+        attrs = dict(
+            numFmtId=str(fmt), fontId="0", fillId="0", borderId="0", xfId="0", applyNumberFormat="1"
+        )
+        index = next((i for i, xf in enumerate(xfs) if xf.attrib == attrs and not len(xf)), None)
+        if index is None:
+            index = len(xfs)
+            xml.SubElement(xfs, NS + "xf", **attrs)
+            xfs.set("count", str(len(xfs)))
+        for col in columns:
+            result[col] = str(index)
+    updates[path] = serialize(root)
+    return result
+
+
+def add_row(sheet, number, values, formats, epoch):
+    data = sheet.find(NS + "sheetData")
+    if data is None or number > 1048576 or sheet.find(NS + "sheetProtection") is not None:
+        raise Later("check invoice sheet")
+    for area in sheet.iter(NS + "mergeCell"):
+        left, top, _, bottom = range_boundaries(area.get("ref"))
+        if left <= 14 and top <= number <= bottom:
+            raise Later("merged invoice row")
+    row = xml.Element(NS + "row", r=str(number))
+    for i, item in enumerate(data):
+        current = int(item.get("r"))
+        if current == number:
+            row = item
+            break
+        if current > number:
+            data.insert(i, row)
+            break
+    else:
+        data.append(row)
+    # Sheets exports can include hundreds of preformatted but empty rows.
+    row.attrib.pop("spans", None)
+    addresses = {f"{c}{number}" for c in "ABCDEFGHIJKLMN"}
+    for cell in row.findall(NS + "c"):
+        if cell.get("r") in addresses:
+            if len(cell) or set(cell.attrib) - {"r", "s", "t"}:
+                raise Later("invoice row occupied")
+            row.remove(cell)
+    for col, value in enumerate(values, 1):
+        cell = xml.Element(NS + "c", r=get_column_letter(col) + str(number))
+        row.insert(col - 1, cell)
+        if col in formats:
+            cell.set("s", formats[col])
+        if isinstance(value, str):
+            cell.set("t", "inlineStr")
+            text = xml.SubElement(xml.SubElement(cell, NS + "is"), NS + "t")
+            text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            text.text = value
+        elif value is not None:
+            if isinstance(value, (dt.date, dt.time)):
+                value = to_excel(value, epoch)
+            xml.SubElement(cell, NS + "v").text = str(value)
+    dim = sheet.find(NS + "dimension")
+    if dim is not None:
+        _, _, right, bottom = range_boundaries(dim.get("ref"))
+        dim.set("ref", f"A1:{get_column_letter(max(14,right))}{max(number,bottom)}")
+
+
+def ranges(archive, updates, sheet, path, title, number):
+    old, new = f"A1:N{number-1}", f"A1:N{number}"
+    af = sheet.find(NS + "autoFilter")
+    if af is not None and af.get("ref", "").replace("$", "") == old:
+        af.set("ref", new)
+        book = parse(archive, "xl/workbook.xml")
+        for name in book.iter(NS + "definedName"):
+            if name.get("name") == "_xlnm._FilterDatabase" and name.text in (
+                title + "!$A$1:$N$" + str(number - 1),
+                quote_sheetname(title) + "!$A$1:$N$" + str(number - 1),
+            ):
+                name.text = quote_sheetname(title) + "!$A$1:$N$" + str(number)
+                updates["xl/workbook.xml"] = serialize(book)
+    folder, filename = posixpath.split(path)
+    for ref in sheet.iter(NS + "tablePart"):
+        rels = parse(archive, f"{folder}/_rels/{filename}.rels")
+        rel = next(r for r in rels if r.get("Id") == ref.get(RID))
+        if not rel.get("Type", "").endswith("/table") or rel.get("TargetMode") == "External":
+            raise Later("check invoice table")
+        target = posixpath.normpath(posixpath.join(folder, rel.get("Target"))).lstrip("/")
+        table = parse(archive, target)
+        if table.tag != NS + "table":
+            raise Later("check invoice table")
+        if table.get("ref", "").replace("$", "") == old:
+            if int(table.get("totalsRowCount", "0")):
+                raise Later("table totals")
+            table.set("ref", new)
+            af = table.find(NS + "autoFilter")
+            if af is not None:
+                af.set("ref", new)
+            updates[target] = serialize(table)
+
+
+def append_existing(old, header, values, norm):
+    with zipfile.ZipFile(io.BytesIO(old)) as archive:
+        names = archive.namelist()
+        if sum(f.file_size for f in archive.infolist()) > MAX_SIZE:
+            raise Later("large workbook")
+        if len(set(names)) != len(names) or any(
+            n.lower().startswith(("_xmlsignatures/", "xl/vba")) for n in names
+        ):
+            raise Later("signed, macro or ambiguous workbook")
+        with closing(load_workbook(io.BytesIO(old), read_only=True, keep_links=False)) as wb:
+            matches = []
+            for ws in wb.worksheets:
+                ws.reset_dimensions()
+                rows = ws.iter_rows(max_col=14, values_only=True)
+                if next(rows, None) == tuple(header):
+                    matches.append((ws, rows))
+            if len(matches) != 1:
+                raise Later("check columns")
+            ws, rows = matches[0]
+            path, title, epoch = ws._worksheet_path, ws.title, wb.epoch
+            key = tuple(norm(v) for v in values[:2])
+            number = 2
+            duplicate = False
+            for i, row in enumerate(rows, 2):
+                if any(v is not None for v in row):
+                    number = i + 1
+                if tuple(norm(v) for v in row[:2]) == key:
+                    if row[11] is not None and row[11] != values[11]:
+                        raise Later("duplicate amount mismatch")
+                    duplicate = True
+            if duplicate:
+                return None, "Duplikat atau sudah tersimpan"
+        updates = {}
+        sheet = parse(archive, path)
+        add_row(sheet, number, values, styles(archive, updates), epoch)
+        ranges(archive, updates, sheet, path, title, number)
+        updates[path] = serialize(sheet)
+        del sheet
+        out = io.BytesIO()
+        size = 0
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as dest:
+            for name in names:
+                data = updates[name] if name in updates else archive.read(name)
+                size += len(data)
+                if size > MAX_SIZE:
+                    raise Later("large workbook")
+                dest.writestr(name, data)
+    out.seek(0)
+    with closing(load_workbook(out, read_only=True, keep_links=False)) as check:
+        ws = check[title]
+        ws.reset_dimensions()
+        actual = next(ws.iter_rows(min_row=number, max_row=number, max_col=14, values_only=True), ())
+        expected = tuple(dt.datetime.combine(v, dt.time()) if type(v) is dt.date else v for v in values)
+        if actual != expected:
+            raise Later("xlsx verification")
+    return out.getvalue(), "Tersimpan"
+AI_CODE_END
 }
 
 verify() {
@@ -4698,7 +4886,7 @@ if sys.version_info<(3,9): raise SystemExit('Python >=3.9 diperlukan')
 for p in pathlib.Path(sys.argv[1]).glob('*.py'):
     compile(p.read_bytes(),str(p),'exec')
     print('Syntax OK',p.name)
-import requests,openpyxl,sqlite3,matplotlib,PIL,bs4,psutil,defusedxml
+import requests,openpyxl,sqlite3,matplotlib,PIL,bs4,psutil,defusedxml,lxml.etree
 from zoneinfo import ZoneInfo
 ZoneInfo("Asia/Jakarta")
 print('Dependencies OK')
@@ -4752,7 +4940,7 @@ tune(){
     sysctl -q -w net.ipv4.tcp_mtu_probing=1 || true
 }
 deps(){
-    local packages=(python3 python3-requests python3-openpyxl python3-defusedxml python3-bs4
+    local packages=(python3 python3-requests python3-openpyxl python3-lxml python3-defusedxml python3-bs4
         python3-pil python3-matplotlib python3-psutil fonts-dejavu-core ca-certificates
         tzdata openssh-client rsync util-linux curl iproute2 procps kmod)
     if ! command -v speedtest >/dev/null; then packages+=(speedtest-cli); fi
@@ -5278,6 +5466,114 @@ class Tests(unittest.TestCase):
         self.assertEqual(a["D3"].data_type, "s")
         self.assertEqual(wb["lain"]["A1"].value, "=1+1")
         self.assertIsNone(o.workbook(blob, j)[0])
+
+    def test_drawing_preserved(self):
+        from openpyxl.drawing.image import Image as SheetImage
+        from openpyxl.worksheet.table import Table
+        from openpyxl.utils.datetime import CALENDAR_MAC_1904
+        import zipfile
+
+        wb = Workbook()
+        wb.epoch = CALENDAR_MAC_1904
+        ws = wb.active
+        ws.title = "Invoice"
+        ws.append(o.HEAD)
+        ws.append(["Old", "0001"])
+        ws.add_table(Table(displayName="Invoices", ref="A1:N2"))
+        ws["O3"] = "=SUM(I2:L2)"
+        ws["E3"].number_format = "dd/mm/yyyy"
+        ws["A1000"].number_format = "@"
+        wb.create_sheet("Other")["A1"] = "=Invoice!B2"
+        buf = io.BytesIO()
+        Image.new("RGB", (5, 5), "red").save(buf, "PNG")
+        buf.seek(0)
+        ws.add_image(SheetImage(buf), "P2")
+        f = io.BytesIO()
+        wb.save(f)
+        blob = o.workbook(f.getvalue(), j)[0]
+        with zipfile.ZipFile(f) as before, zipfile.ZipFile(io.BytesIO(blob)) as after:
+            self.assertEqual(before.namelist(), after.namelist())
+            self.assertIn("xl/drawings/drawing1.xml", after.namelist())
+            for name in before.namelist():
+                if name not in ("xl/worksheets/sheet1.xml", "xl/styles.xml", "xl/tables/table1.xml"):
+                    self.assertEqual(before.read(name), after.read(name), name)
+        ws = load_workbook(io.BytesIO(blob)).active
+        self.assertEqual(ws.tables["Invoices"].ref, "A1:N3")
+        self.assertEqual(ws.tables["Invoices"].autoFilter.ref, "A1:N3")
+        self.assertEqual(ws["B3"].value, "0005")
+        self.assertEqual(ws["O3"].value, "=SUM(I2:L2)")
+        self.assertEqual(ws["E3"].value.date(), datetime.date(2026, 2, 1))
+        self.assertEqual(len(ws._images), 1)
+
+    def test_resume_complex_workbook(self):
+        import zipfile
+
+        buf = io.BytesIO(o.workbook(None, j)[0])
+        drawing = b'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>'
+        with zipfile.ZipFile(buf, "a") as z:
+            z.writestr("xl/drawings/drawing1.xml", drawing)
+        old = buf.getvalue()
+        state = [old]
+        for i in range(1, 7):
+            o.enqueue(self.con, str(i), "telegram" if i == 1 else "drive", str(i) + ".jpg", str(i))
+            stage, err = ("write", "complex workbook")
+            if i == 1:
+                stage, err = "done", None
+            if i == 5:
+                stage, err = "hold", "write:complex workbook"
+            if i == 6:
+                stage, err = "hold", "write:duplicate amount mismatch"
+            self.con.execute(
+                "UPDATE jobs SET state=?,error=?,tries=4,due=9999999999,payload=? WHERE ref=?",
+                (stage, err, j["payload"].replace("0005", "%04d" % (i + 4)), str(i)),
+            )
+        d = o.Drive(self.con)
+        d.setup = Mock()
+        d.archive = Mock()
+        d.read = Mock(side_effect=lambda: ("id", {"etag": "abc"}, state[0]))
+        d.meta = Mock(
+            side_effect=lambda fid: {"etag": "abc", "md5Checksum": hashlib.md5(state[0]).hexdigest()}
+        )
+        d.call = Mock(side_effect=lambda *a, **kw: state.__setitem__(0, kw["data"]))
+        backup = root / "before-first-append.xlsx"
+        backup.unlink(missing_ok=True)
+        with (
+            patch.object(o, "Drive", return_value=d),
+            patch.object(o, "send") as send,
+            patch.object(o, "extract") as extract,
+        ):
+            o.work()
+            o.work()
+            extract.assert_not_called()
+            self.assertEqual(send.call_count, 4)
+        self.assertEqual(backup.read_bytes(), old)
+        self.assertEqual(d.call.call_count, 4)
+        self.assertEqual(d.archive.call_count, 4)
+        self.assertEqual(
+            [r[0] for r in self.con.execute("SELECT state FROM jobs ORDER BY id")],
+            ["done"] * 5 + ["hold"],
+        )
+        ws = load_workbook(io.BytesIO(state[0])).active
+        self.assertEqual([c.value for c in ws["B"][1:]], ["0005", "0006", "0007", "0008", "0009"])
+        self.assertEqual(ws.auto_filter.ref, "A1:N6")
+        with zipfile.ZipFile(io.BytesIO(state[0])) as z:
+            self.assertEqual(z.read("xl/drawings/drawing1.xml"), drawing)
+        self.assertIsNone(o.workbook(state[0], j)[0])
+
+    def test_protected_workbook(self):
+        import zipfile
+
+        wb = Workbook()
+        wb.active.append(o.HEAD)
+        wb.active.protection.sheet = True
+        f = io.BytesIO()
+        wb.save(f)
+        with self.assertRaisesRegex(core.Later, "check invoice sheet"):
+            o.workbook(f.getvalue(), j)
+        with zipfile.ZipFile(f, "a") as z:
+            z.writestr("_xmlsignatures/sig1.xml", b"<Signature/>")
+        with self.assertRaisesRegex(core.Later, "signed"):
+            o.workbook(f.getvalue(), j)
 
     def test_badheaders(self):
         f = io.BytesIO()
