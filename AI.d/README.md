@@ -16,7 +16,7 @@ sudo bash ALL-AI --install --dry-run
 sudo bash ALL-AI --install
 ```
 
-Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan perintah terakhir. Profil lengkap mengunduh paket dan dapat mengaktifkan layanan. Siapkan ruang root, jaringan terlindungi, media eksternal, akun Linux biasa, akses DNS cadangan dan kredensial vendor. Armbian berbasis Debian Bookworm adalah target simulasi. Jangan menganggap hasil simulasi sebagai bukti stabilitas perangkat.
+Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan perintah terakhir. Profil lengkap mengunduh paket dan dapat mengaktifkan layanan. Siapkan ruang root, jaringan terlindungi, media eksternal, akun Linux biasa, akses DNS cadangan dan kredensial vendor. Simulasi paket mencakup Debian Bookworm dan Ubuntu 22.04 Jammy ARM64. Jangan menganggap hasil simulasi sebagai bukti stabilitas perangkat.
 
 * Di luar target, `--install --dry-run` menampilkan urutan dan dependensi dasar saja. Di target, perintah itu juga membaca inventaris dan menyimulasikan APT sejauh indeks tersedia. Gunakan dry-run per modul untuk memeriksa rencana file setelah prasyarat siap.
 * Tanpa nama modul, pemasangan mencakup seluruh profil. Untuk sebagian saja, misalnya `sudo bash ALL-AI --install telegram`. Ini juga menyiapkan REFRESH. AdGuard menarik Unbound dan downloader menarik AriaNg. Aplikasi web berbagi satu Nginx. Jangan menjalankan dua installer sekaligus.
@@ -117,40 +117,61 @@ Untuk YAML yang sudah ada, pastikan cadangan DNS tersedia. Hentikan AdGuardHome 
 
 ## REFRESH adaptif
 
-Jalankan dari checkout yang sudah ditinjau pada Armbian 24 ARM64. Untuk REFRESH, `--prepare` memasang skrip, konfigurasi dan unit lokal tanpa mengaktifkan timer. Instalasi berulang mempertahankan refresh.conf. Tidak ada cron baru.
+Untuk Armbian 24 ARM64, gunakan checkout yang sudah ditinjau. Ambil cadangan dan pastikan tidak ada pemeliharaan lama yang sedang berjalan. Periksa jadwal dan simulasikan dulu.
 
 ```bash
-sudo bash ALL-AI --prepare refresh
+sudo crontab -l
+systemctl list-timers --all
+sudo bash ALL-AI --install --dry-run refresh
+sudo bash ALL-AI --dry-run refresh
+sudo bash ALL-AI --install refresh
+```
+
+Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi yang sudah ada, memvalidasi unit kemudian meminta persetujuan sebelum migrasi atau aktivasi. Memilih Telegram juga menyertakan tahap ini. Gunakan `sudo bash ALL-AI --prepare refresh` bila hanya ingin menyiapkan file dan unit tanpa mengaktifkan timer baru. Jika logrotate belum tersedia, rotasi dilewati. Tidak ada cron baru.
+
+### Jadwal dan perintah manual
+
+| Pemicu | Yang dilakukan |
+|---|---|
+| `ai-health.timer` | Sekitar 2 menit setelah aktivasi, lalu tiap 15 menit dengan toleransi 30 detik. Cek CPU, suhu, throttling, memori, ruang root, layanan, jadwal dan mount. Tanpa APT, logrotate atau pemeriksaan disk eksternal. Batas waktu 60 detik. |
+| `ai-refresh.timer` | Sekitar 9 menit setelah aktivasi, lalu tiap 6 jam dengan toleransi satu menit. Pemeriksaan lengkap termasuk disk, log dan cache paket. Batas waktu 180 detik. |
+| `refresh` atau Telegram `/clean` | Pemeriksaan lengkap segera dengan perlindungan yang sama. Tidak menggeser jadwal otomatis. Telegram memerlukan konfirmasi. |
+| `refresh --dry-run` | Pemeriksaan dan simulasi tanpa start layanan, rotasi atau pembersihan. Dapat mengirim kueri DNS lokal dan pemeriksaan layanan baca saja. |
+
+Sesudah pemasangan, `refresh` tersedia di `/usr/local/bin` dari direktori mana pun jika direktori tersebut ada di PATH. Akun biasa memerlukan sudo. Perintah `sudo bash ALL-AI --apply refresh` memakai versi kode dalam checkout. Terminal, bot dan timer menjalankan fungsi `inspect` di `refresh.py`. Kunci nonblokir `/run/all-ai.lock` mencegah operasi paralel. Timer yang bertabrakan melewati siklus itu. Kedua unit memakai Nice 15 dan kelas I/O idle. Tidak ada reboot, upgrade paket, drop_caches atau restart rutin.
+
+```bash
 sudo nano /etc/all-ai/refresh.conf
 refresh --dry-run
+systemctl list-timers --all ai-health.timer ai-refresh.timer
+sudo journalctl -u ai-health.service -u ai-refresh.service -n 30 --no-pager
+sudo cat /run/all-ai-health.json /run/all-ai-maintenance.json
 ```
 
-Periksa daftar unit, ruang root, RAM dan peringatan jadwal lain. Sesudah pemasangan, jalankan **`refresh`** dari direktori mana pun dengan `/usr/local/bin` di PATH. Untuk akun biasa, perintah meminta izin lewat sudo. Untuk melihat bantuan gunakan `refresh --help`. Jalur lengkapnya `/usr/local/bin/refresh`. Jika nama file sudah dipakai program lain, instalasi berhenti tanpa menimpanya.
+Laporan terakhir disimpan di RAM sesudah siklus pertama. Waktu menggunakan detik monoton sejak boot. Status volatil hilang saat reboot. Perubahan konfigurasi dibaca pada siklus berikutnya. Khusus perubahan `interval_hours` (1–168 jam), jalankan kembali `sudo bash ALL-AI --prepare refresh` agar interval unit juga berubah. Periksa jadwal sesudahnya.
 
-Terminal, `/clean` dan timer memanggil fungsi pemeriksaan yang sama di `/usr/local/share/all-ai/refresh.py`, membaca `/etc/all-ai/refresh.conf` dan memakai kunci eksklusif `/run/all-ai.lock`. Mode manual tidak menunggu atau menggeser jadwal otomatis. `sudo bash ALL-AI --apply refresh` tetap tersedia dari checkout dan menjalankan versi kode di checkout. Perbarui salinan yang terpasang lewat `sudo bash ALL-AI --prepare refresh`.
+### Ambang dan perlindungan
 
-Jika hasil simulasi sesuai dan tidak ada jadwal lain, aktifkan otomatisasi opsional.
+* `ram_pct=10` memperingatkan bila MemAvailable di bawah 10% RAM, dengan batas bawah `min_ram_mib=96` MiB dan batas atas 20% total. Swap diperingatkan mulai 90% penggunaan. CPU tinggi memerlukan sampel pemakaian sedikitnya 95% dan load 15 menit setidaknya sejumlah CPU logis.
+* `disk_pct=10` memberi peringatan di bawah 10% kapasitas, dibatasi 16 GiB. Ruang eksternal diperiksa hanya pada mount blok lokal yang dikenali di `/mnt/External`. Data tulis berasal dari statistik kernel. Kode umur eMMC 9–11 atau pre-EOL 2–3, suhu zona 80 °C dan HDD aktif 55 °C memicu peringatan bila tersedia. Periksa spesifikasi papan. Indikator cpufreq cooling dan penghitung throttling bergantung driver. Tidak ada uji tulis atau pemaksaan SMART.
+* `autoclean=yes` hanya membersihkan paket usang setelah simulasi APT menemukan kandidat, root di bawah `min_free_mib=2048` MiB dan cache mencapai `min_cache_mib=128` MiB. Lewati bila cache berada di mount terpisah, ada symlink, indeks tidak tersedia atau APT sudah punya jadwal pembersihan. Tidak menghapus unduhan, ROM, rekaman, playlist atau basis data.
+* Logrotate hanya menangani `/var/log/all-ai/maintenance.log` milik ALL-AI dengan aturan privat, ukuran 256 KiB dan empat arsip. Hanya tindakan tertentu pada pemeliharaan lengkap yang ditulis. Direktori tanpa penanda kepemilikan, symlink dan mount terpisah termasuk /var/log di zram dilewati atau ditolak. Log Nginx lokal di atas `nginx_log_mib=64` MiB hanya memicu peringatan. Rotasi aplikasi tetap mengikuti kebijakan distro.
+* `dns_check=yes` memeriksa jawaban DNS lokal pada 53 dan 5335 bila aktif. Pemeriksaan lain sesuai layanan dan alat yang tersedia mencakup status backend Tailscale, respons HEAD situs loopback Nginx ALL-AI, scheduler CUPS lokal, ping internal smbd dan kecocokan PID siap bot. Tes yang gagal tidak menyebabkan restart layanan aktif.
+* `recover=` kosong secara bawaan. Contoh `recover=nginx,unbound`. Pilihan lain hanya AdGuardHome, ai-monitor dan ai-cloudflared. Kedua siklus dan mode manual hanya dapat memulai unit enabled yang masih failed sesudah pemeriksaan ulang. Maksimal satu percobaan per siklus, jeda satu jam, dua percobaan per unit dalam jendela 24 jam selama boot yang sama. Percobaan gagal juga dihitung. Batas systemd dan konflik bot berstatus 78 dihormati. Riwayat tersimpan di /run/all-ai-recovery.json.
+* `telegram=no` dapat diubah menjadi yes untuk mengirim perubahan peringatan kepada pemilik. Bot yang sudah aktif memeriksa laporan tiap lima menit. Lima menu tetap sama.
+
+### Migrasi dan pemulihan jadwal
+
+Pemeriksaan mencakup crontab root, /etc/crontab, direktori cron standar dan nama timer aktif atau enabled yang dikenali. Dengan persetujuan, installer memberi tanda komentar pada baris asli `0 */5 * * * /bin/bash /root/cleanup.sh --auto >> /var/log/cleanup-stb.log 2>&1` dan menonaktifkan timer lama yang disetujui. Nama yang didukung ialah clean-stb.timer, cleanup-stb.timer, all-ai-refresh.timer dan refresh.timer. Periksa fungsi timer sebelum menyetujui. Skrip asli dan baris lain dipertahankan. Penolakan mempertahankan status lama. Konflik yang dikenali tetapi tidak dapat dimigrasikan menghentikan aktivasi. Tugas tersembunyi dalam wrapper, penjadwal lain dan nama khusus tetap perlu ditinjau. Selama konflik terdeteksi, REFRESH hanya memantau.
+
+Cadangan jadwal disimpan di `/var/backups/all-ai/schedule-…` dengan izin privat. Bila aktivasi gagal, installer mencoba memulihkan status timer dan crontab tanpa menimpa edit bersamaan. Periksa pesan kegagalan dan cadangan. Untuk membatalkan secara manual, hentikan kedua timer baru dan tunggu layanan yang berjalan selesai.
 
 ```bash
-sudo systemctl enable --now ai-refresh.timer
-systemctl list-timers ai-refresh.timer
-sudo journalctl -u ai-refresh.service -n 20 --no-pager
+sudo systemctl disable --now ai-health.timer ai-refresh.timer
+systemctl is-active ai-health.service ai-refresh.service
 ```
 
-Timer memeriksa jadwal per jam, dimulai sekitar 15–25 menit setelah boot atau segera jika tenggat sudah lewat saat timer diaktifkan. Pemeriksaan lengkap berikutnya mengikuti interval di konfigurasi dengan toleransi timer. Status terakhir disimpan di RAM pada /run/all-ai-refresh.json. Jadwal direset saat reboot. Perubahan konfigurasi dibaca saat pemicu berikutnya. Tidak perlu restart aplikasi.
-
-| Pengaturan bawaan | Efek |
-|---|---|
-| `interval_hours=6` | 1–168 jam. Jika installer sedang bekerja, lewati pemicu. |
-| `min_free_mib=2048`, `min_cache_mib=128`, `autoclean=yes` | Di bawah 2 GiB bebas **dan** cache .deb minimal 128 MiB, simulasikan APT lebih dahulu. Jalankan autoclean hanya bila ada paket usang. Lewati jika ada mount lain, symlink, indeks paket hilang atau pembersihan berkala APT terdeteksi. |
-| `min_ram_mib=96`, `nginx_log_mib=64` | Peringatan saat RAM tersedia rendah atau log standar Nginx lokal besar. Rotasi log tetap ditangani logrotate. Tidak mengosongkan RAM atau memotong log. |
-| `dns_check=yes` | Uji DNS lokal hanya bila layanan aktif dan port loopback tersedia. Memakai dig ke example.org, termasuk pada dry-run. Cek status backend Tailscale bila aktif. |
-| `recover=` | Kosong berarti tidak ada start oleh REFRESH. Opsional misalnya `recover=nginx,ai-monitor`. Hanya menerima nginx, ai-monitor, ai-cloudflared, unbound dan AdGuardHome. Satu percobaan start per siklus untuk unit enabled berstatus failed. Layanan aktif atau inactive tidak di-restart, termasuk ketika tes DNS gagal. |
-| `telegram=no` | Ubah menjadi yes untuk pemberitahuan perubahan peringatan otomatis ke pemilik lewat ai-monitor. Bot memeriksa laporan lokal tiap lima menit. Untuk memperbarui bot, ikuti prosedur migrasi di atas. |
-
-Jika ditemukan pola cleanup.sh atau clean-stb pada cron root/sistem atau timer lama yang dikenal, mode manual dan otomatis hanya memantau. Cron asli tetap berjalan dengan perilaku lamanya. Periksa `sudo crontab -l` dan `systemctl list-timers --all`. Jadwal yang memakai nama kustom atau bot pihak ketiga tidak selalu terdeteksi. REFRESH tidak menghapus, mematikan atau menulis ulang tugas lama.
-
-Hentikan otomatisasi dengan `sudo systemctl disable --now ai-refresh.timer`. Tunggu jika suatu siklus masih berjalan. Untuk mengembalikan file gunakan ID transaksi prepare sesuai panduan rollback. File cache usang yang sudah dibersihkan tidak dipulihkan oleh rollback. Jika refresh.conf diedit setelah instalasi, rollback akan menolak perubahan tersebut hingga ditinjau manual.
+Pulihkan transaksi file lewat `sudo bash ALL-AI --rollback tx-ID` sesuai urutan terbalik. Periksa `timers.txt` dan pulihkan hanya status sebelumnya. Bila crontab dimigrasikan, bandingkan `root.crontab` dengan `sudo crontab -l`. Gunakan `sudo crontab -e` untuk mengembalikan hanya baris yang disetujui. Jangan aktifkan jadwal lama dan baru bersamaan. Rollback file tidak memulihkan cache usang, arsip log, perubahan crontab atau status runtime.
 
 ## Pusat kredensial
 

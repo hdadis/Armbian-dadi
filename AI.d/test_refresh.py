@@ -14,6 +14,9 @@ class Maintenance(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
+        recovery = patch.object(r, "RECOVERY", self.dir / "recovery")
+        recovery.start()
+        self.addCleanup(recovery.stop)
         self.text = (app.HERE / "refresh.conf").read_text()
         self.cfg = r.parse(self.text)
         (self.dir / "index_Packages.lz4").touch()
@@ -96,7 +99,7 @@ class Maintenance(unittest.TestCase):
             "ai-monitor": ("failed", True),
             "nginx": ("inactive", True),
             "unbound": ("failed", False),
-            "cups": ("active", True),
+            "nmbd": ("active", True),
         }
         with patch.object(r, "cmd") as cmd:
             r.check_services(self.cfg, units, False, False, [], [])
@@ -104,7 +107,11 @@ class Maintenance(unittest.TestCase):
             r.check_services(self.cfg, units, False, True, [], [])
             r.check_services(self.cfg, units, True, False, [], [])
             cmd.assert_not_called()
-            cmd.side_effect = ["failed", "", "active"]
+            cmd.side_effect = [
+                "ActiveState=failed\nUnitFileState=enabled",
+                "",
+                "active",
+            ]
             r.check_services(self.cfg, units, False, False, [], [])
             self.assertEqual(
                 cmd.call_args_list[1].args, ("systemctl", "start", "ai-monitor")
@@ -132,7 +139,8 @@ class Maintenance(unittest.TestCase):
         ) as clean:
             notes, alerts = r.inspect(self.cfg, False)
             clean.assert_not_called()
-            self.assertEqual(len(alerts), 2)
+            self.assertIn("Mount unduhan tidak terdeteksi", alerts)
+            self.assertIn("Jadwal REFRESH lain terdeteksi, hanya pantau", alerts)
 
     def test_notifications(self):
         path = self.dir / "report"
@@ -176,7 +184,9 @@ class Maintenance(unittest.TestCase):
             r, "inspect", return_value=(["OK"], [])
         ) as check, patch.object(
             app, "apt"
-        ) as apt:
+        ) as apt, patch.object(
+            r, "low_priority"
+        ):
             app.main()
             check.assert_called_once_with(self.cfg, True)
             apt.assert_not_called()

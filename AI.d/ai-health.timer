@@ -1,0 +1,10 @@
+[Unit]
+Description=Pemeriksaan ALL-AI setiap 15 menit
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

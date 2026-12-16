@@ -34,7 +34,7 @@ Sampel diambil dari URL installer saat peninjauan. Tidak menyertakan isi skrip a
 | Sembilan skrip eksternal (Jetdirect, AdGuard, Tailscale, Ookla, bootstrap Shinobi, start, now dan dua jalur Ubuntu) | bash -n lulus, ShellCheck mode Bash 44 diagnostik. AST Python Telegram dan node --check untuk loader lulus. |
 | ALL-AI, moc432, download, refresh | bash -n dan ShellCheck lulus tanpa diagnostik. Audit CLI berjalan dan mendeteksi 8085 terpakai. Dry-run native ditolak sesuai penjagaan OS. |
 | AI.d/test.py | 15 tes lulus. Termasuk mock dry-run ARM64, konflik port, UUID, fallback dan split DNS, hak akses, daftar game, simulasi downloader, penolakan mutasi paket dan rollback dengan kegagalan yang disengaja. |
-| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 594 paket baru pada profil PipeWire terbaru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Ubuntu belum diuji. |
+| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 597 paket baru pada profil PipeWire terbaru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Lihat hasil Jammy di bawah. |
 | AI.d/test_audio.py | aplay virtual 48 kHz, Rubber Band 3.1.2 stereo, keluaran file menggantikan Pulse. Nada 440 Hz dengan modulasi 120 BPM terukur 432 Hz dan 120 BPM kedua kanal. Uji bagian tengah enam detik, bukan latensi akhir. |
 | nginx -t dan unbound-checkconf | Lulus untuk vhost web dan NES dalam konfigurasi minimal dengan lokasi sementara serta fragmen resolver dengan direktori dan user uji. |
 | systemd, MOCP | Verifikasi systemd sistem terblokir /run/systemd read-only. Mode user tidak mendukung DynamicUser. Binary mocp menampilkan versi, sesi pemutaran belum berhasil karena plugin decoder tidak ditemukan pada lokasi ekstraksi lokal. |
@@ -48,6 +48,7 @@ shellcheck ALL-AI AI.d/moc432 AI.d/download AI.d/refresh
 /usr/bin/python3 -B AI.d/test_credentials.py
 /usr/bin/python3 -B AI.d/test_refresh.py
 /usr/bin/python3 -B AI.d/test_deploy.py
+/usr/bin/python3 -B AI.d/test_adaptive.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
@@ -69,22 +70,38 @@ Sembilan tes di test_credentials.py lulus di direktori sementara. Cakupan melipu
 
 Belum ada autentikasi sungguhan, pemakaian token produksi atau pengujian pada perangkat. Uji manual masih diperlukan untuk restart dan rollback unit, koneksi tunnel, RPC, login dari klien, izin pada filesystem target dan pemulihan DNS.
 
-## REFRESH adaptif
+## REFRESH adaptif dan kompatibilitas Jammy ARM64
 
-13 tes tambahan lulus, mencakup pembacaan konfigurasi, status unit, jadwal lama, pengecualian mount, ambang ruang, indeks paket, simulasi APT, batas pemulihan, DNS, laporan bot, interval dan alur CLI. Reproduksi dengan perintah di atas. Pada uji terpisah, APT sungguhan memakai metadata Bookworm ARM64 dan folder cache sementara dengan kondisi ruang serta mount disimulasikan. Dry-run mempertahankan paket uji 2 MiB, autoclean menghapus paket uji usang saja, dan pemanggilan ulang tidak merencanakan penghapusan. Berkas kontrol tetap utuh.
+Revisi berdasarkan eeeb368. Perubahan terbatas pada AI.d. Lima menu Telegram, launcher terminal, skrip pemilik dan installer Shinobi tidak diubah. [Panduan aktivasi, ambang dan rollback](README.md#refresh-adaptif).
 
-systemd-analyze --user --man=no verify menerima ai-refresh.service dan ai-refresh.timer dalam lingkungan uji. Unit sistem belum dijalankan di perangkat. Belum diukur CPU, RAM, penulisan eMMC atau interval aktual. Uji ulang pada Armbian dengan cron lama, storage lepas, logrotate distro, APT aktif, reboot, layanan gagal dan penerimaan Telegram. Cek backend Tailscale tidak membuktikan akses dari klien. Status unit cloudflared dan PM2 tidak membuktikan koneksi tunnel atau keberhasilan rekaman.
+| Uji ulang | Hasil |
+|---|---|
+| Lima rangkaian Python | 93 tes lulus di host Debian x86_64 dan 93 tes yang sama lulus dengan Python 3.10.4 ARM64 dari Ubuntu Jammy melalui QEMU user 7.2.22. Jumlah per file adalah 15, 9, 13, 32 dan 24. |
+| Jammy | Indeks jammy ARM64 bertanda tangan dari ports.ubuntu.com dengan main, universe, restricted, multiverse dan tiga sumber vendor. Simulasi APT profil PipeWire lengkap 588 paket, Telegram dan REFRESH 75, tanpa upgrade atau penghapusan. Kandidat systemd 249.11 dan logrotate 3.19.0. Tidak mencakup seluruh pembaruan distro, kernel atau overlay Armbian. |
+| Debian Bookworm ARM64 | Simulasi dengan indeks terisolasi dan status dpkg kosong, 597 paket lengkap, 81 untuk Telegram dan REFRESH. Tidak ada upgrade, penghapusan atau penambahan LibreOffice. Jumlah paket pada perangkat akan berbeda. |
+| Pemeriksaan jadwal | Unit ai-health, ai-refresh beserta timer dan ai-actions.service/path lolos systemd-analyze verify mode user pada host. Uji integrasi dengan systemctl dan crontab tiruan mencakup persetujuan, penolakan, edit bersamaan, pemulihan sesudah kegagalan, pemicu ganda dan instalasi berulang. |
+| Kesehatan dan pemulihan | Data kernel sintetis memeriksa CPU, RAM, swap, suhu, throttling, umur eMMC dan statistik HDD. Respons Nginx, CUPS, Samba, DNS dan kegagalan layanan diuji dengan tiruan. Termasuk batas cooldown, batas per siklus, kegagalan start, status 78 dan start-limit-hit. |
+| Logrotate | Aturan lolos mode debug pada binary Jammy ARM64. Enam rotasi log 280000 byte dilakukan di direktori sementara dengan target jalur uji. Empat arsip tersisa dan berkas kontrol tetap utuh. Tidak ada log produksi disentuh. |
+| Penyimpanan | Uji APT autoclean terisolasi mempertahankan paket uji 2 MiB pada dry-run, membersihkan paket usang saat eksekusi dan melewati eksekusi berikutnya. File kontrol utuh. Kondisi mount dan ruang disimulasikan. |
+| Regresi | bash -n, ShellCheck pada skrip ALL-AI, audit, uji pseudo-terminal wizard, nginx -t, unbound-checkconf dan audio ALSA virtual 432 Hz 120 BPM lulus di host. Pemutaran fisik dan MOCP penuh belum diuji. |
 
-REFRESH tidak menelusuri ROM, direktori unduhan atau rekaman dan tidak menghapusnya. Deteksi mount downloader hanya berdasarkan titik mount, tanpa uji tulis. Tidak ada penghapusan log, vacuum journal, optimasi swap, pembersihan cache aplikasi, reset DNS, restart rutin atau kebijakan retensi baru untuk data pengguna.
+QEMU menjalankan binary ARM64 di atas kernel host. Uji ini belum membuktikan fungsi systemd sebagai PID 1, hak akses di perangkat, aktivasi cron nyata atau stabilitas 24/7. Tidak ada timer atau bot yang diaktifkan di mesin pengguna.
+
+### Uji perangkat sebelum merge
+
+1. Pada salinan Armbian 24 Jammy ARM64, periksa sumber APT dan cadangan. Uji migrasi jadwal, penolakan, rollback dan reboot. Catat waktu dua siklus pemeliharaan serta interval 15 menit. Pastikan tidak ada pembersihan ganda.
+2. Bandingkan nilai sensor dan ruang dengan kernel perangkat. Periksa eMMC dan HDD saat idle, sleep dan dilepas. Penghitung tulis sejak boot bukan estimasi umur absolut. Dukungan kesehatan media berbeda menurut driver. Tidak ada perintah SMART yang membangunkan drive.
+3. Uji kegagalan terkontrol pada layanan uji yang dipilih, termasuk saat sistem sedang sibuk. Pastikan layanan nonaktif dan sistem yang mencapai batas start tetap dibiarkan. Cek konektivitas DNS, akses klien, cetak, transfer, tunnel dan rekaman secara terpisah.
+4. Uji Telegram dengan akun pemilik dan akun kedua, terminal tanpa dan dengan sudo, serta kondisi jaringan terputus. Bandingkan konsumsi CPU, RAM dan jumlah tulisan eMMC minimal 24 jam dengan baseline. Belum ada pengukuran hardware.
 
 ## Instalasi terpandu dan kesetaraan fungsi
 
-32 tes dalam test_deploy.py lulus, sehingga total 69 tes Python di empat rangkaian (15 + 9 + 13 + 32). Urutan instalasi diuji dengan modul dan systemd tiruan. Cakupan mencakup migrasi bot, rollback saat gagal, paket audio, rute aktif, SSHFS, lima menu, penolakan perintah lama dan argumen bebas, tombol kedaluwarsa atau dipakai ulang, pembatasan pemilik, konflik polling, komunikasi berkas dengan worker, pemanggilan dua layanan secara terpisah dan kunci bersama REFRESH. Verifikasi ai-actions.path, ai-actions.service, ai-refresh.service dan ai-refresh.timer dengan systemd-analyze mode user berhasil.
+32 tes dalam test_deploy.py lulus. Urutan instalasi diuji dengan modul dan systemd tiruan. Cakupan mencakup migrasi bot, rollback saat gagal, paket audio, rute aktif, SSHFS, lima menu, penolakan perintah lama dan argumen bebas, tombol kedaluwarsa atau dipakai ulang, pembatasan pemilik, konflik polling, komunikasi berkas dengan worker, pemanggilan dua layanan secara terpisah dan kunci bersama REFRESH. Verifikasi ai-actions.path, ai-actions.service, ai-refresh.service dan ai-refresh.timer dengan systemd-analyze mode user berhasil.
 
 ### Revisi Telegram
 
 * Bot tidak memakai renderer Denah, OSM, Gemini, shell bebas, thread gambar atau pemantauan perangkat latar belakang. Hanya peringatan REFRESH opsional yang dibaca berkala. Status dan daftar perangkat dihitung saat diminta. Perintah IP publik masih perlu akses jaringan ke ipwho.is.
-* Simulasi paket pada indeks dan kondisi awal yang sama turun dari 683 menjadi 594 paket untuk profil lengkap. Untuk REFRESH dan Telegram saja, APT merencanakan 45 paket termasuk dependensi dan tidak memasukkan Matplotlib, Pillow, font DejaVu, MOCP, FFmpeg maupun LibreOffice. Profil lengkap masih menarik Pillow dan font melalui aplikasi lain. Tidak ada paket yang dihapus. Angka ini tidak mengukur RAM atau CPU.
+* Pada revisi Telegram eeeb368 sebelum penambahan logrotate dan iproute2 untuk REFRESH, simulasi paket pada indeks dan kondisi awal yang sama turun dari 683 menjadi 594 paket untuk profil lengkap. Untuk REFRESH dan Telegram saja, APT merencanakan 45 paket termasuk dependensi dan tidak memasukkan Matplotlib, Pillow, font DejaVu, MOCP, FFmpeg maupun LibreOffice. Profil lengkap masih menarik Pillow dan font melalui aplikasi lain. Tidak ada paket yang dihapus. Angka ini tidak mengukur RAM atau CPU.
 * Simulasi migrasi terpisah memakai keluaran installer c23b3ea dan berkas tiruan. Dua file Denah yang dikenali masuk rencana pensiun, pengulangan tidak menjadwalkan penulisan ulang. Tes rollback menggunakan direktori sementara. Uji PATH menjalankan bantuan dan penolakan argumen dari direktori / pada salinan sementara. Pemanggilan biasa dan --dry-run juga diperiksa dengan mengganti exec dalam shell uji. Eksekusi REFRESH diuji dengan fungsi pemeriksaan tiruan tanpa pemeliharaan sistem host.
 * Uji fisik yang masih diperlukan mencakup izin DynamicUser dan LoadCredential, systemd.path, sudo dari akun biasa, reboot, putus-sambung jaringan, bot Telegram nyata, akun kedua, sumber lease aktual, sensor, hasil restart Samba/CUPS, dry-run dan pembersihan dengan data uji serta pengukuran CPU, RAM dan penulisan eMMC selama operasi 24/7. Tidak ada token produksi, restart layanan host atau pengiriman Telegram nyata dalam pengujian ini.
 

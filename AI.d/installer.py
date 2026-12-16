@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 import credentials
 import refresh
 import deploy
+import schedules
 
 sys.path.pop(0)
 
@@ -47,7 +48,7 @@ PACKAGES = {
     "speedtest": "speedtest",
     "tailscale": "tailscale",
     "shinobi": "git wget sudo",
-    "refresh": "",
+    "refresh": "logrotate iproute2",
 }
 SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2 ai-cloudflared".split()
 PORTS = {
@@ -1174,8 +1175,13 @@ def refresh_files(plan):
     plan.managed(
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
-        prior=("13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",),
+        prior=(
+            "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
+            "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
+        ),
     )
+    for name in ("telemetry.py", "refresh.logrotate"):
+        plan.add("/usr/local/share/all-ai/" + name, (HERE / name).read_bytes())
     plan.add("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755)
     plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
 
@@ -1183,14 +1189,48 @@ def refresh_files(plan):
 def setup_refresh():
     plan = Plan()
     refresh_files(plan)
-    units = ["ai-refresh.service", "ai-refresh.timer"]
+    units = [
+        "ai-refresh.service",
+        "ai-refresh.timer",
+        "ai-health.service",
+        "ai-health.timer",
+    ]
+    interval = refresh.config(HERE / "refresh.conf")["interval_hours"]
     for name in units:
-        plan.add(SYSTEM + name, (HERE / name).read_bytes())
+        body = (HERE / name).read_bytes()
+        if name == "ai-refresh.timer":
+
+            def timer(hours):
+                return body.replace(
+                    b"OnUnitActiveSec=6h", f"OnUnitActiveSec={hours}h".encode()
+                )
+
+            prior = {"176bbba0424b2a346b2f9cb082f5e770af22d2194091c57f47f701b8c49f5d74"}
+            prior.update(digest(timer(h)) for h in range(1, 169))
+            plan.managed(SYSTEM + name, timer(interval), prior=prior)
+        else:
+            plan.add(SYSTEM + name, body)
+    if shutil.which("logrotate"):
+        plan.checks.append(
+            [
+                "logrotate",
+                "--debug",
+                "-s",
+                "/dev/null",
+                "/usr/local/share/all-ai/refresh.logrotate",
+            ]
+        )
+    else:
+        print(
+            "Logrotate belum tersedia. Gunakan --install refresh untuk melengkapi paket."
+        )
     plan.checks.append(
         ["systemd-analyze", "verify", *[SYSTEM + name for name in units]]
     )
     plan.commit()
-    print("REFRESH siap. Uji --dry-run refresh sebelum mengaktifkan ai-refresh.timer.")
+    print(
+        "REFRESH siap. Uji refresh --dry-run. Gunakan --install refresh untuk migrasi dan aktivasi."
+    )
 
 
 def main():
@@ -1332,6 +1372,7 @@ def main():
         if args.prepare:
             setup_refresh()
         else:
+            refresh.low_priority()
             settings = refresh.config(HERE / "refresh.conf")
             notes, alerts = refresh.inspect(settings, args.dry_run)
             print(*notes, sep="\n")

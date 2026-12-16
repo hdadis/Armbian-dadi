@@ -357,12 +357,7 @@ def stage(app, args, name, folder):
         return app.shinobi(True)
     if name == "refresh":
         app.setup_refresh()
-        if app.refresh.duplicate():
-            print("Jadwal lama terdeteksi. Tanpa timer kedua.")
-        elif not active(app, "ai-refresh.timer") and app.credentials.yes(
-            "Aktifkan ai-refresh.timer?"
-        ):
-            ensure(app, "ai-refresh.timer")
+        app.schedules.activate(app)
         return
     if name == "telegram":
         app.need(app.refresh.CONFIG.exists(), "Siapkan REFRESH dahulu")

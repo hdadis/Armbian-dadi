@@ -1,11 +1,10 @@
 [Unit]
-Description=Periksa jadwal REFRESH ALL-AI
+Description=Pemeliharaan adaptif ALL-AI
 
 [Timer]
-OnBootSec=15min
-OnUnitActiveSec=1h
-AccuracySec=5min
-RandomizedDelaySec=5min
+OnActiveSec=9min
+OnUnitActiveSec=6h
+AccuracySec=1min
 
 [Install]
 WantedBy=timers.target

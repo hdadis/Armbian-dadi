@@ -2,6 +2,10 @@
 
 from contextlib import contextmanager
 import fcntl
+import http.client
+import hashlib
+import stat
+import shutil
 import json
 import os
 from pathlib import Path
@@ -10,6 +14,11 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import telemetry
+
+sys.path.pop(0)
 
 MIB = 1024**2
 CONFIG = Path("/etc/all-ai/refresh.conf")
@@ -22,6 +31,8 @@ ai-monitor ai-aria2 ai-cloudflared shinobi pm2-root""".split()
 # Only these services can be explicitly opted into a single start on failure.
 RECOVER = {"ai-monitor", "ai-cloudflared", "nginx", "unbound", "AdGuardHome"}
 BOUNDS = {
+    "ram_pct": (1, 20),
+    "disk_pct": (1, 30),
     "interval_hours": (1, 168),
     "min_free_mib": (128, 65536),
     "min_cache_mib": (1, 8192),
@@ -56,6 +67,8 @@ def parse(text):
             out[key] = units
         else:
             raise ValueError("Kunci atau nilai konfigurasi REFRESH tidak valid")
+    out.setdefault("ram_pct", 10)
+    out.setdefault("disk_pct", 10)
     if set(out) != set(BOUNDS) | FLAGS | {"recover"}:
         raise ValueError("Konfigurasi REFRESH belum lengkap")
     return out
@@ -129,33 +142,56 @@ def mounts():
     return paths
 
 
-def duplicate(base=Path("/")):
+def legacy_cron(base=Path("/")):
     files = [base / "etc/crontab", base / "var/spool/cron/crontabs/root"]
-    for directory in ("/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily"):
+    for directory in (
+        "/etc/cron.d",
+        "/etc/cron.hourly",
+        "/etc/cron.daily",
+        "/etc/cron.weekly",
+        "/etc/cron.monthly",
+    ):
         files.extend((base / directory.lstrip("/")).glob("*"))
     for file in files:
         if file.is_file() and any(
             re.search(
-                r"cleanup\.sh|clean-stb|ai-refresh|ALL-AI.*refresh",
+                r"cleanup\.sh|clean-stb|ai-refresh|ai-health|ALL-AI.*refresh|(?:^|[\s/])refresh(?:\s|$)",
                 line.split("#")[0],
                 re.I,
             )
             for line in file.read_text(errors="replace").splitlines()
         ):
-            return True
-    timers = cmd(
-        "systemctl",
-        "list-units",
-        "--type=timer",
-        "--state=active",
-        "--no-legend",
-        "--plain",
-        "--no-pager",
-    )
-    return any(
-        re.search(r"clean-stb|cleanup-stb|all-ai-refresh|^refresh\.timer", line, re.I)
-        for line in timers.splitlines()
-    )
+            yield file
+
+
+def legacy_timers():
+    found = set()
+    for args in [
+        ["list-units", "--state=active,activating,waiting"],
+        ["list-unit-files", "--state=enabled,enabled-runtime"],
+    ]:
+        timers = cmd(
+            "systemctl",
+            *args,
+            "--type=timer",
+            "--no-legend",
+            "--plain",
+            "--no-pager",
+            timeout=5,
+        )
+        for line in timers.splitlines():
+            name = line.strip().split()[0] if line.strip() else ""
+            if name not in ("ai-refresh.timer", "ai-health.timer") and re.search(
+                r"clean-stb|cleanup-stb|^(?:all-ai-|ai-|stb-)?refresh(?:[.-]|$)",
+                name,
+                re.I,
+            ):
+                found.add(name)
+    return found
+
+
+def duplicate(base=Path("/")):
+    return any(legacy_cron(base)) or bool(legacy_timers())
 
 
 def cache_large(limit):
@@ -214,7 +250,9 @@ def probe(name, port):
     try:
         if name == "tailscaled":
             return (
-                json.loads(cmd("tailscale", "status", "--json"))["BackendState"]
+                json.loads(cmd("tailscale", "status", "--json", timeout=4))[
+                    "BackendState"
+                ]
                 == "Running"
             )
         answer = cmd(
@@ -227,6 +265,7 @@ def probe(name, port):
             str(port),
             "example.org",
             "A",
+            timeout=4,
         )
         return any(
             re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", line)
@@ -253,72 +292,250 @@ def dns_ports():
     return listening
 
 
+def http_probe():
+    # Only our own loopback sites. No forwarding, redirects or response bodies.
+    found = False
+    for path in Path("/etc/nginx/conf.d").glob("all-ai-*.conf"):
+        if path.is_symlink() or path.stat().st_size > 16384:
+            continue
+        match = re.search(
+            r"(?m)^\s*listen 127\.0\.0\.1:(6880|8085|8282);", path.read_text()
+        )
+        if not match:
+            continue
+        found = True
+        conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=2)
+        try:
+            conn.request("HEAD", "/")
+            if not 200 <= conn.getresponse().status < 400:
+                return False
+        finally:
+            conn.close()
+    return True if found else None
+
+
+def functional(name):
+    try:
+        if name == "nginx":
+            return http_probe()
+        if name == "cups" and shutil.which("lpstat"):
+            return "scheduler is running" in cmd(
+                "lpstat", "-h", "localhost:631", "-r", timeout=3
+            )
+        if name == "smbd" and shutil.which("smbcontrol"):
+            return (
+                "pong"
+                in cmd("smbcontrol", "-t", "2", "smbd", "ping", timeout=3).lower()
+            )
+        if name == "ai-monitor":
+            pid = cmd(
+                "systemctl", "show", "ai-monitor", "-p", "MainPID", "--value", timeout=3
+            )
+            path = Path("/run/ai-monitor/ready")
+            if not pid.isdecimal() or pid == "0":
+                return False
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                return (
+                    stat.S_ISREG(os.fstat(fd).st_mode)
+                    and os.read(fd, 20) == pid.encode()
+                )
+            finally:
+                os.close(fd)
+    except (OSError, sp.SubprocessError, http.client.HTTPException, ValueError):
+        return False
+
+
+def write_state(path, data, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(data, f)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+RECOVERY = Path("/run/all-ai-recovery.json")
+COOLDOWN = 3600
+WINDOW = 86400
+
+
+def recover(name, dry, notes):
+    now = time.monotonic()
+    history = json.loads(RECOVERY.read_text()) if RECOVERY.exists() else {}
+    times = [t for t in history.get(name, []) if now - t < WINDOW]
+    if len(times) >= 2 or (times and now - times[-1] < COOLDOWN):
+        notes.append("Pemulihan ditunda " + name + " (cooldown/batas harian)")
+        return None
+    if dry:
+        notes.append("Rencana start " + name)
+        return False
+    try:
+        state = cmd(
+            "systemctl",
+            "show",
+            name,
+            "-p",
+            "ActiveState,UnitFileState,Result,ExecMainStatus",
+            "--no-pager",
+            timeout=4,
+        )
+        values = dict(line.split("=", 1) for line in state.splitlines() if "=" in line)
+        if (
+            values.get("ActiveState") != "failed"
+            or values.get("UnitFileState") != "enabled"
+            or values.get("Result") == "start-limit-hit"
+            or values.get("ExecMainStatus") == "78"
+        ):
+            notes.append("Start dibatalkan " + name)
+            return None
+        # Persist the attempt before starting, including failures/timeouts.
+        history[name] = times + [now]
+        write_state(RECOVERY, history)
+        cmd("systemctl", "start", name, timeout=12)
+        if cmd("systemctl", "is-active", name, timeout=3) == "active":
+            notes.append("Pulih " + name)
+            return True
+    except (OSError, sp.SubprocessError):
+        pass
+    notes.append("Start gagal " + name)
+    return False
+
+
 def check_services(cfg, units, dry, blocked, notes, alerts):
     ports = {"unbound": 5335, "AdGuardHome": 53}
-    listening = (
-        dns_ports()
-        if cfg["dns_check"]
-        and any(name in units and units[name][0] == "active" for name in ports)
-        else set()
-    )
+    listening = set()
+    if cfg["dns_check"] and any(
+        name in units and units[name][0] == "active" for name in ports
+    ):
+        try:
+            listening = dns_ports()
+        except (OSError, sp.SubprocessError):
+            alerts.append("Pemeriksaan port DNS gagal")
+    started = False
     for name, (state, enabled) in sorted(units.items()):
         if state == "failed":
-            if enabled and name in cfg["recover"] and name in RECOVER and not blocked:
-                if dry:
-                    notes.append("Rencana start " + name)
-                else:
-                    try:
-                        if (
-                            cmd(
-                                "systemctl",
-                                "show",
-                                name,
-                                "-p",
-                                "ActiveState",
-                                "--value",
-                            )
-                            != "failed"
-                        ):
-                            continue
-                        cmd("systemctl", "start", name, timeout=30)
-                        if cmd("systemctl", "is-active", name) == "active":
-                            notes.append("Pulih " + name)
-                            continue
-                    except sp.SubprocessError:
-                        pass
+            if (
+                enabled
+                and name in cfg["recover"]
+                and name in RECOVER
+                and not blocked
+                and not started
+            ):
+                outcome = recover(name, dry, notes)
+                started = outcome is not None
+                if outcome:
+                    continue
             alerts.append("Gagal " + name)
-        elif state == "active" and (
-            name == "tailscaled" or (cfg["dns_check"] and name in ports)
-        ):
-            if name in ports and ports[name] not in listening:
-                notes.append("DNS loopback tidak ditemukan: " + name)
-                continue
-            if not probe(name, ports.get(name)):
-                alerts.append("Periksa koneksi " + name)
+        elif state == "active":
+            if name == "tailscaled" or (cfg["dns_check"] and name in ports):
+                if name in ports and ports[name] not in listening:
+                    alerts.append("DNS loopback tidak ditemukan: " + name)
+                    continue
+                ok = probe(name, ports.get(name))
+            else:
+                ok = functional(name)
+            if ok is False:
+                alerts.append("Periksa fungsi " + name)
+            elif ok is True:
+                notes.append("Respons OK " + name)
         elif enabled and state == "inactive":
             notes.append("Tidak aktif " + name + " (dibiarkan)")
 
 
-def inspect(cfg, dry):
+LOGDIR = Path("/var/log/all-ai")
+RULE = Path("/usr/local/share/all-ai/refresh.logrotate")
+
+
+def rotate(points, dry, notes):
+    # Never run global policies, rotate only a bounded, root-owned action log.
+    if not local_path(LOGDIR, points, True) or not local_path(RULE, points):
+        notes.append("Log ALL-AI dilewati pada mount terpisah atau symlink")
+        return
+    if not RULE.is_file() or not shutil.which("logrotate"):
+        notes.append("Aturan logrotate ALL-AI atau paket belum terpasang")
+        return
+    for path in (RULE, LOGDIR.parent, LOGDIR):
+        if path.exists() and (path.stat().st_uid or path.stat().st_mode & 0o022):
+            raise PermissionError
+    if LOGDIR.exists() and (not LOGDIR.is_dir() or LOGDIR.stat().st_mode & 0o077):
+        raise PermissionError
+    if (
+        hashlib.sha256(RULE.read_bytes()).hexdigest()
+        != "a2cc5505b326298ae74e7fac5ea1924b33f32fcef9f959d30021b65579f080ae"
+    ):
+        raise PermissionError
+    marker = LOGDIR / ".refresh"
+    if LOGDIR.exists() and (
+        marker.is_symlink()
+        or not marker.is_file()
+        or marker.read_bytes() != b"ALL-AI REFRESH\n"
+    ):
+        raise PermissionError
+    logfile = LOGDIR / "maintenance.log"
+    state = LOGDIR / "rotation.state"
+    for path in [
+        logfile,
+        state,
+        *(LOGDIR / f"maintenance.log.{n}" for n in range(1, 6)),
+    ]:
+        if path.is_symlink() or (
+            path.exists()
+            and (
+                not path.is_file()
+                or path.stat().st_nlink != 1
+                or path.stat().st_uid
+                or path.stat().st_mode & 0o077
+            )
+        ):
+            raise PermissionError
+    if dry:
+        cmd("logrotate", "--debug", "-s", "/dev/null", str(RULE), timeout=5)
+        notes.append("Simulasi logrotate ALL-AI")
+        return
+    changes = [
+        s
+        for s in notes
+        if s.startswith(("Pulih ", "Start gagal ", "Autoclean paket usang selesai"))
+    ]
+    if changes:
+        if not LOGDIR.exists():
+            LOGDIR.mkdir(mode=0o700)
+            marker.write_bytes(b"ALL-AI REFRESH\n")
+        fd = os.open(
+            logfile, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(fd, "a") as f:
+            print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *changes, file=f)
+    if logfile.exists() and logfile.stat().st_size >= 256 * 1024:
+        cmd("logrotate", "-s", str(state), str(RULE), timeout=8)
+        notes.append("Logrotate ALL-AI selesai")
+
+
+def low_priority():
+    # Only adjust this short-lived worker. Never change a monitored process.
+    try:
+        if os.getpriority(os.PRIO_PROCESS, 0) < 15:
+            os.setpriority(os.PRIO_PROCESS, 0, 15)
+        if shutil.which("ionice"):
+            cmd("ionice", "-c", "3", "-p", str(os.getpid()), timeout=2)
+    except (OSError, sp.SubprocessError):
+        pass
+
+
+def inspect(cfg, dry, light=False):
     notes, alerts = [], []
     units = inventory()
     points = mounts()
     blocked = duplicate()
     if blocked:
         alerts.append("Jadwal REFRESH lain terdeteksi, hanya pantau")
-    disk = os.statvfs("/")
-    free = disk.f_bavail * disk.f_frsize // MIB
-    available = (
-        int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1])
-        // 1024
-    )
-    notes.append(f"Root bebas {free} MiB, RAM tersedia {available} MiB")
+    free = telemetry.sample(cfg, notes, alerts, light)
     notes.append("Unit terdeteksi: " + ", ".join(sorted(units)))
-    if free < cfg["min_free_mib"]:
-        alerts.append("Ruang root rendah")
-    if available < cfg["min_ram_mib"]:
-        alerts.append("RAM tersedia rendah")
-    if "nginx" in units:
+    if not light and "nginx" in units:
         for filename in ("access.log", "error.log"):
             p = Path("/var/log/nginx") / filename
             if (
@@ -332,28 +549,25 @@ def inspect(cfg, dry):
         if not any(p in points for p in [dest, dest.parent, dest.parent.parent]):
             alerts.append("Mount unduhan tidak terdeteksi")
     check_services(cfg, units, dry, blocked, notes, alerts)
-    if not blocked:
+    if not blocked and not light:
         try:
             clean(cfg, free, points, dry, notes)
         except (OSError, sp.SubprocessError):
             alerts.append("Pemeriksaan atau autoclean APT gagal")
 
+        try:
+            rotate(points, dry, notes)
+        except (OSError, sp.SubprocessError):
+            alerts.append("Logrotate ALL-AI gagal atau jalur tidak aman")
     return notes, alerts
 
 
 def publish(cfg, alerts):
-    # Volatile, fixed messages only. No addresses, usernames or secrets.
-    with tempfile.NamedTemporaryFile(dir=STATUS.parent, mode="w", delete=False) as f:
-        tmp = Path(f.name)
-        try:
-            json.dump(
-                dict(when=time.monotonic(), notify=cfg["telegram"], alerts=alerts), f
-            )
-            f.flush()
-            os.fchmod(f.fileno(), 0o644)
-            os.replace(tmp, STATUS)
-        finally:
-            tmp.unlink(missing_ok=True)
+    write_state(
+        STATUS,
+        dict(when=time.monotonic(), notify=cfg["telegram"], alerts=alerts),
+        0o644,
+    )
 
 
 def due(last, now, hours):
@@ -378,6 +592,7 @@ def exclusive():
 
 def manual(dry=False):
     with exclusive():
+        low_priority()
         notes, alerts = inspect(config(), dry)
         return "\n".join(
             [
@@ -388,18 +603,52 @@ def manual(dry=False):
         )
 
 
-def scheduled():
+HEALTH = Path("/run/all-ai-health.json")
+LAST = Path("/run/all-ai-maintenance.json")
+
+
+def scheduled(light=False):
     try:
         with exclusive():
             cfg = config()
-            last = {}
-            if STATUS.is_file():
-                last = json.loads(STATUS.read_text())
+            last = json.loads(LAST.read_text()) if LAST.exists() else {}
+            prior = json.loads(STATUS.read_text()) if STATUS.exists() else {}
+            if light:
+                notes, alerts = inspect(cfg, False, light=True)
+                write_state(
+                    HEALTH, dict(when=time.monotonic(), notes=notes, alerts=alerts)
+                )
+                alerts = list(dict.fromkeys([*alerts, *last.get("maintenance", [])]))
+            else:
                 if not due(last, time.monotonic(), cfg["interval_hours"]):
                     return
-            _, alerts = inspect(cfg, False)
+                notes, alerts = inspect(cfg, False)
+                maintenance = [
+                    a
+                    for a in alerts
+                    if a.startswith(
+                        (
+                            "Pemeriksaan atau autoclean",
+                            "Logrotate",
+                            "Periksa logrotate",
+                            "Ruang eksternal",
+                            "Suhu HDD",
+                            "Periksa umur eMMC",
+                            "Kapasitas eksternal",
+                        )
+                    )
+                ]
+                write_state(
+                    LAST,
+                    dict(
+                        when=time.monotonic(),
+                        maintenance=maintenance,
+                        notes=notes,
+                        alerts=alerts,
+                    ),
+                )
             publish(cfg, alerts)
-            if alerts and alerts != last.get("alerts"):
+            if alerts and alerts != prior.get("alerts"):
                 print(*alerts, sep="\n")
     except BlockingIOError:
         return
@@ -410,6 +659,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] in (["--manual"], ["--manual", "--dry-run"]):
             print(manual("--dry-run" in sys.argv))
+        elif sys.argv[1:] == ["--health"]:
+            scheduled(light=True)
         elif len(sys.argv) == 1:
             scheduled()
         else:

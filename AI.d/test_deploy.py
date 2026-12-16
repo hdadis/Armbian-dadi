@@ -527,9 +527,14 @@ class OwnerBot(unittest.TestCase):
 
     def test_shared_refresh(self):
         cfg = {"interval_hours": 6}
-        with patch.object(refresh, "LOCK", self.root / "lock"), patch.object(
-            refresh.os, "geteuid", return_value=0
-        ), patch.object(refresh, "STATUS", self.root / "report"), patch.object(
+        priority = patch.object(refresh, "low_priority")
+        priority.start()
+        self.addCleanup(priority.stop)
+        with patch.object(refresh, "LAST", self.root / "last"), patch.object(
+            refresh, "LOCK", self.root / "lock"
+        ), patch.object(refresh.os, "geteuid", return_value=0), patch.object(
+            refresh, "STATUS", self.root / "report"
+        ), patch.object(
             refresh, "config", return_value=cfg
         ), patch.object(
             refresh, "inspect", return_value=(["ok"], [])
