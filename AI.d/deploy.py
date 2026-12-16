@@ -31,39 +31,6 @@ class Pending(Exception):
     pass
 
 
-def denah(path):
-    """Reuse only the pinned Python renderer. No shell, key store or SCP setup."""
-    import hashlib
-
-    raw = path.read_bytes()
-    if (
-        hashlib.sha256(raw).hexdigest()
-        != "bde04d504873bc905b0a6720f2d9b160beb35c7446016aa78913c117f4419e05"
-    ):
-        raise ValueError("Sumber Denah berubah, tinjau renderer")
-    src = (
-        raw.decode()
-        .split("<< 'DENAH_EOF' > /root/denah.py\n", 1)[1]
-        .split("\nDENAH_EOF", 1)[0]
-    )
-    src = src.replace("__MODEL__", "gemini-3.5-flash-lite").replace(
-        "__DEFAULT_SUMBER__", "osm"
-    )
-    src = src.replace("/root/poi_manual.txt", "/usr/local/share/all-ai/poi_manual.txt")
-    src = src[: src.index("def kirim(")] + src[src.index("def ambil_keys(") :]
-    src = (
-        src[: src.index("    langsung_external =")]
-        + "    folder = os.getcwd()\n"
-        + src[src.index("    png_path, txt_path =") :]
-    )
-    src = (
-        src[: src.index("    if args.salin_ke:")]
-        + '\nif __name__ == "__main__":\n    main()\n'
-    )
-    compile(src, "denah.py", "exec")
-    return src
-
-
 def select(modules):
     names = set(modules or ORDER)
     if not names <= set(ORDER):
@@ -495,6 +462,7 @@ def stage(app, args, name, folder):
             "Unbound aktif. Migrasikan ke port 5335 saat pemeliharaan ini?"
         ):
             raise Pending("migrasi Unbound ditunda")
+    previous_bot = name == "telegram" and active(app, "ai-monitor.service")
     tx = configure(app, args, name)
     if name == "unbound":
         was_active = active(app, "unbound")
@@ -531,6 +499,8 @@ def stage(app, args, name, folder):
             if tx:
                 app.rollback(tx)
                 app.run("systemctl", "daemon-reload")
+                if previous_bot and not active(app, "armbianbot.service"):
+                    app.run("systemctl", "restart", "ai-monitor.service")
             raise
     if name == "downloader":
         ensure(app, "ai-aria2", bool(tx))
@@ -592,7 +562,9 @@ def install(app, options):
     ):
         raise Pending("dibatalkan")
     app.run("apt-get", "update")
-    if not shutil.which("curl"):
+    if set(names) & (
+        set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
+    ) and not shutil.which("curl"):
         app.apt({"base"}, True, app.listeners())
     for name in sorted(set(names) & set(app.VENDORS)):
         if app.installed(name):

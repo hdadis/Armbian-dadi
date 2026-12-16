@@ -39,7 +39,7 @@ PACKAGES = {
     "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
     "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
     "nginx": "nginx",
-    "telegram": "python3 ca-certificates python3-matplotlib python3-pil fonts-dejavu-core",
+    "telegram": "python3 ca-certificates hostname",
     "cloudflared": "cloudflared",
     "nes": "nginx",
     "downloader": "aria2 yt-dlp ffmpeg",
@@ -299,10 +299,17 @@ class Plan:
         try:
             for row in rows:
                 p = Path(row["path"])
-                p.parent.mkdir(parents=True, exist_ok=True)
+                p.parent.mkdir(
+                    mode=0o700 if p.parent == refresh.CONFIG.parent else 0o755,
+                    parents=True,
+                    exist_ok=True,
+                )
                 trusted(p.parent)
                 need(digest(current(p)) == row["old"], f"Berubah: {p}")
-                atomic(p, self.files[p][1], *row["attrs"])
+                if self.files[p][1] is None:
+                    p.unlink()
+                else:
+                    atomic(p, self.files[p][1], *row["attrs"])
             self.validate()
             if any(
                 str(p).startswith(SYSTEM) or str(p) == "/etc/fstab" for p in self.files
@@ -807,14 +814,31 @@ def modules(plan, args, names, busy):
             monitor,
             (HERE / "monitor.py").read_bytes(),
             prior=(
+                "7f8bfeeaac358c5db0ff4f647299c7bb6c045df94b180871f6e0ca1c4613af18",
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
             ),
         )
-        for filename in ["actions.py", "refresh.py"]:
-            plan.add(monitor.parent / filename, (HERE / filename).read_bytes())
-        plan.add(monitor.parent / "denah.py", deploy.denah(HERE.parent / "Denah"))
-        plan.checks.append(["/usr/bin/python3", "-IB", "-c", "import PIL,matplotlib"])
+        plan.managed(
+            monitor.parent / "actions.py",
+            (HERE / "actions.py").read_bytes(),
+            prior=("1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",),
+        )
+        refresh_files(plan)
+        # Retire only the two unchanged generated files from the previous preview.
+        # Never remove a credential or a locally edited file.
+        for path, prior in (
+            (
+                monitor.parent / "denah.py",
+                "f4f9b709cc38ba4b7cca0916e998a291105b084cb1804c26c0ec5534d62ea419",
+            ),
+            (
+                Path(SYSTEM + "ai-monitor.service.d/denah.conf"),
+                "297b830a0ca27ad29ddc139c1d5a594e27cbc384be8b854e2eadf2193f946a81",
+            ),
+        ):
+            if current(path) is not None:
+                plan.managed(path, None, prior=(prior,))
         for filename in ["ai-actions.service", "ai-actions.path"]:
             plan.add(SYSTEM + filename, (HERE / filename).read_bytes())
         unit(
@@ -822,13 +846,17 @@ def modules(plan, args, names, busy):
             "ai-monitor",
             "/usr/bin/python3 -IB /usr/local/share/all-ai/monitor.py",
             """DynamicUser=yes
+RestartPreventExitStatus=78
 RuntimeDirectory=ai-monitor
 RuntimeDirectoryMode=0700
 PrivateDevices=yes
 LoadCredential=token:/etc/all-ai/token
 LoadCredential=owner:/etc/all-ai/owner""",
             "Wants=ai-actions.path\nAfter=armbianbot.service\n",
-            ("1eccbe01d483ef04144d841406b95c951e502a4165dcf0f9a8e712af60f21a27",),
+            (
+                "65b388f4a5b042e6629f88193451ade162cd5359d2dd424161ef68828596135a",
+                "1eccbe01d483ef04144d841406b95c951e502a4165dcf0f9a8e712af60f21a27",
+            ),
         )
         plan.checks.append(
             [
@@ -1132,19 +1160,29 @@ def health(names):
     need(not failed, "Gagal: " + ", ".join(failed))
 
 
-def setup_refresh():
+def refresh_files(plan):
     config = refresh.CONFIG
     trusted(config.parent)
     refresh.config(HERE / "refresh.conf")
-    plan = Plan()
     if not config.exists():
-        config.parent.mkdir(mode=0o700, exist_ok=True)
         need(
-            stat.S_IMODE(config.parent.stat().st_mode) == 0o700,
+            not config.parent.exists()
+            or stat.S_IMODE(config.parent.stat().st_mode) == 0o700,
             "Periksa izin /etc/all-ai",
         )
         plan.add(config, (HERE / "refresh.conf").read_bytes(), 0o600)
-    plan.add("/usr/local/share/all-ai/refresh.py", (HERE / "refresh.py").read_bytes())
+    plan.managed(
+        "/usr/local/share/all-ai/refresh.py",
+        (HERE / "refresh.py").read_bytes(),
+        prior=("13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",),
+    )
+    plan.add("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755)
+    plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
+
+
+def setup_refresh():
+    plan = Plan()
+    refresh_files(plan)
     units = ["ai-refresh.service", "ai-refresh.timer"]
     for name in units:
         plan.add(SYSTEM + name, (HERE / name).read_bytes())

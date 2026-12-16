@@ -1,5 +1,6 @@
 """Bounded local checks and threshold-based APT maintenance on Armbian."""
 
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -360,29 +361,60 @@ def due(last, now, hours):
     return elapsed < 0 or elapsed >= hours * 3600 - 300
 
 
-def scheduled():
+LOCK = Path("/run/all-ai.lock")
+
+
+@contextmanager
+def exclusive():
     if os.geteuid() != 0:
         raise PermissionError
-    lock = os.open("/run/all-ai.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    fd = os.open(LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def manual(dry=False):
+    with exclusive():
+        notes, alerts = inspect(config(), dry)
+        return "\n".join(
+            [
+                "Simulasi REFRESH" if dry else "REFRESH",
+                *notes,
+                *("Peringatan: " + item for item in alerts),
+            ]
+        )
+
+
+def scheduled():
+    try:
+        with exclusive():
+            cfg = config()
+            last = {}
+            if STATUS.is_file():
+                last = json.loads(STATUS.read_text())
+                if not due(last, time.monotonic(), cfg["interval_hours"]):
+                    return
+            _, alerts = inspect(cfg, False)
+            publish(cfg, alerts)
+            if alerts and alerts != last.get("alerts"):
+                print(*alerts, sep="\n")
     except BlockingIOError:
         return
-    cfg = config()
-    last = {}
-    if STATUS.is_file():
-        last = json.loads(STATUS.read_text())
-        if not due(last, time.monotonic(), cfg["interval_hours"]):
-            return
-    notes, alerts = inspect(cfg, False)
-    publish(cfg, alerts)
-    if alerts and alerts != last.get("alerts"):
-        print(*alerts, sep="\n")
 
 
 if __name__ == "__main__":
     os.environ["LC_ALL"] = "C"
     try:
-        scheduled()
+        if sys.argv[1:] in (["--manual"], ["--manual", "--dry-run"]):
+            print(manual("--dry-run" in sys.argv))
+        elif len(sys.argv) == 1:
+            scheduled()
+        else:
+            sys.exit(2)
+    except BlockingIOError:
+        sys.exit("ALL-AI sedang bekerja. Coba lagi nanti.")
     except Exception as e:
         sys.exit("REFRESH gagal: " + type(e).__name__)

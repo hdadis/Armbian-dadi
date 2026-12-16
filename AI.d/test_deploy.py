@@ -3,6 +3,9 @@
 import argparse
 import json
 import os
+import subprocess
+import time
+import refresh
 from pathlib import Path
 import tempfile
 import unittest
@@ -123,14 +126,6 @@ class Guided(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d.mount_sshfs(app, options(sshfs=remote), Path("/absent"))
 
-    def test_renderer_only(self):
-        source = d.denah(app.HERE.parent / "Denah")
-        self.assertNotIn("subprocess.run", source)
-        self.assertNotIn("ssh-keygen", source)
-        data = {"__name__": "test"}
-        exec(compile(source, "denah.py", "exec"), data)
-        self.assertEqual(data["parse_koordinat"]("-6.2,106.8"), (-6.2, 106.8))
-
     def test_telegram_unit_and_menu(self):
         plan = app.Plan()
         with patch.object(app, "trusted"), patch.object(
@@ -165,99 +160,443 @@ class Guided(unittest.TestCase):
             self.assertNotIn("pipewire-pulse", capture.call_args.args)
             self.assertIn("pulseaudio-module-bluetooth", capture.call_args.args)
 
+    def test_upgrade_retirement_and_rollback(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            app, "trusted"
+        ), patch.object(app, "STATE", Path(folder) / "tx"):
+            path = Path(folder) / "preview.py"
+            path.write_bytes(b"release")
+            prior = (app.digest(b"release"),)
+            plan = app.Plan()
+            plan.managed(path, None, prior=prior)
+            with patch.object(plan, "validate", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    plan.commit()
+            self.assertEqual(path.read_bytes(), b"release")
+            path.write_bytes(b"personal")
+            with self.assertRaises(ValueError):
+                app.Plan().managed(path, None, prior=prior)
+            self.assertEqual(path.read_bytes(), b"personal")
+
+    def test_refresh_on_path(self):
+        plan = app.Plan()
+        with patch.object(app, "trusted"), patch.object(
+            app, "current", return_value=None
+        ):
+            app.refresh_files(plan)
+        _, body, mode = plan.files[Path("/usr/local/bin/refresh")]
+        self.assertEqual(mode, 0o755)
+        self.assertIn(b"/usr/local/share/all-ai/refresh.py --manual", body)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refresh"
+            path.write_bytes(body)
+            path.chmod(mode)
+
+            def run(*args):
+                return subprocess.run(
+                    ["refresh", *args],
+                    cwd="/",
+                    env={"PATH": folder + ":/usr/bin:/bin"},
+                    text=True,
+                    capture_output=True,
+                )
+
+            self.assertIn("--dry-run", run("--help").stdout)
+            self.assertEqual(run("--force").returncode, 2)
+            self.assertEqual(run("--dry-run", "extra").returncode, 2)
+            # Intercept exec in a shell fixture so neither sudo nor cleanup runs.
+            for flags in ([], ["--dry-run"]):
+                result = subprocess.check_output(
+                    [
+                        "/bin/bash",
+                        "-c",
+                        'exec() { echo "$@"; exit 0; }; source "$0" "$@"',
+                        str(path),
+                        *flags,
+                    ],
+                    cwd="/",
+                    text=True,
+                )
+                expected = (
+                    ["/usr/bin/sudo", "--", "/usr/local/bin/refresh"]
+                    if os.geteuid()
+                    else [
+                        "/usr/bin/python3",
+                        "-IB",
+                        "/usr/local/share/all-ai/refresh.py",
+                        "--manual",
+                    ]
+                )
+                self.assertEqual(result.split(), expected + flags)
+
+    def test_telegram_without_curl(self):
+        fake = Mock()
+        fake.version.return_value = "24.11"
+        fake.capture.return_value = "arm64"
+        fake.VENDORS = app.VENDORS
+        fake.packages = app.packages
+        fake.credentials.profile.return_value = {}
+        fake.need = app.need
+        with patch.object(
+            d.os, "uname", return_value=argparse.Namespace(machine="aarch64")
+        ), patch.object(Path, "is_dir", return_value=True), patch.object(
+            d.sys.stdin, "isatty", return_value=True
+        ), patch.object(
+            d, "stage", return_value=True
+        ), patch.object(
+            d.shutil, "which", return_value=None
+        ):
+            d.install(fake, options(modules=["telegram"]))
+        self.assertEqual(
+            [x.args[0] for x in fake.apt.call_args_list], [{"refresh"}, {"telegram"}]
+        )
+
+    def test_restore_previous_bot(self):
+        fake = Mock()
+        with patch.object(d, "prompt_credentials"), patch.object(
+            d, "configure", return_value="tx-1"
+        ), patch.object(
+            d, "active", side_effect=lambda a, name: name == "ai-monitor.service"
+        ), patch.object(
+            d, "switch_bot", side_effect=ValueError
+        ):
+            with self.assertRaises(ValueError):
+                d.stage(fake, options(), "telegram", Path("/unused"))
+            fake.rollback.assert_called_once_with("tx-1")
+            fake.run.assert_any_call("systemctl", "restart", "ai-monitor.service")
+
+    def test_telegram_dependencies(self):
+        self.assertEqual(
+            set(app.packages(["telegram"])), {"python3", "ca-certificates", "hostname"}
+        )
+        self.assertFalse(hasattr(d, "denah"))
+        plan = app.Plan()
+        with patch.object(app, "trusted"), patch.object(
+            app, "current", return_value=None
+        ):
+            app.modules(plan, options(), {"telegram"}, set())
+        self.assertFalse(any("denah" in str(p) for p in plan.files))
+        self.assertIn(Path("/usr/local/bin/refresh"), plan.files)
+        self.assertIn(Path("/etc/all-ai/refresh.conf"), plan.files)
+
 
 class OwnerBot(unittest.TestCase):
     def setUp(self):
-        self.bot = bot.Bot(1, Mock())
+        self.api = Mock(return_value={"message_id": 7})
+        self.bot = bot.Bot(1, self.api)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
 
-    def msg(self, text):
-        return dict(chat=dict(type="private", id=1), text=text, **{"from": dict(id=1)})
+    def msg(self, text, **kwargs):
+        msg = {
+            "chat": {"type": "private", "id": 1},
+            "from": {"id": 1},
+            "text": text,
+            "date": time.time(),
+        }
+        return {"message": {**msg, **kwargs}}
 
-    def test_legacy_aliases(self):
-        for cmd, expected in [
-            ("Start", "help"),
-            ("ArmbianStatus", "status"),
-            ("DevicesConnected", "devices"),
-            ("CleanCache", "refresh"),
-            ("run sudo denah -6,106", "denah"),
-            ("Run status", "status"),
-            ("run df -h", "tool"),
-            ("IPAddress", "ipaddress"),
+    def button(self, cmd, index=0):
+        self.bot.receive(self.msg(cmd))
+        markup = json.loads(self.api.call_args.kwargs["reply_markup"])
+        return {
+            "callback_query": {
+                "message": {"chat": {"type": "private", "id": 1}, "message_id": 7},
+                "from": {"id": 1},
+                "data": markup["inline_keyboard"][0][index]["callback_data"],
+                "id": "q",
+            }
+        }
+
+    def test_menu(self):
+        bot.register(self.api, 1)
+        self.api.assert_any_call("deleteMyCommands")
+        (method,) = self.api.call_args.args
+        self.assertEqual(method, "setMyCommands")
+        kwargs = self.api.call_args.kwargs
+        self.assertEqual(json.loads(kwargs["scope"]), {"type": "chat", "chat_id": 1})
+        self.assertEqual(
+            [row["command"] for row in json.loads(kwargs["commands"])],
+            ["ipaddress", "status", "devices", "clean", "restartservices"],
+        )
+
+    def test_no_aliases_or_arguments(self):
+        for cmd in [
+            "run",
+            "denah",
+            "help",
+            "start",
+            "services",
+            "refreshcheck",
+            "refresh",
+            "refreshstatus",
+            "cleancache",
+            "batal",
+            "konfirmasi",
+            "devicesconnected",
+            "armbianstatus",
+            "status extra",
+            "clean all",
+            "clean\n",
+            "status;id",
+            "restartservices nginx",
+            "run status",
+            "status@other",
         ]:
-            self.assertEqual(bot.parse("/" + cmd)[0], expected)
-        self.assertIn("RAM", self.bot.receive(self.msg("/status")))
-        self.assertIn("/run", self.bot.receive(self.msg("/help")))
+            self.assertFalse(bot.authorized(self.msg("/" + cmd)["message"], 1))
+        self.assertEqual(actions.CHOICES, {"devices", "clean", "restartservices"})
 
-    def test_no_free_shell(self):
-        with patch.object(bot, "request") as task, patch.object(bot, "local") as local:
-            for text in [
-                "/run bash",
-                "/run df -h; ls",
-                "/clean all",
-                "/run status\nfoo",
-                "/run arbitrary",
-            ]:
-                self.assertFalse(bot.authorized(self.msg(text), 1))
-            self.assertIsNone(
-                self.bot.receive(self.msg("/status") | {"from": {"id": 2}})
+    def test_owner_only(self):
+        for change in [
+            {"chat": {"type": "group", "id": 1}},
+            {"from": {"id": 2}},
+            {"chat": {"type": "private", "id": 2}},
+            {"from": {"id": 1, "is_bot": True}},
+            {"forward_origin": {}},
+            {"date": 0},
+            {"via_bot": {}},
+        ]:
+            self.bot.receive(self.msg("/clean", **change))
+        self.api.assert_not_called()
+
+    def test_information(self):
+        with patch.object(bot, "request", return_value="lease") as req, patch.object(
+            bot, "ip_info", return_value="ip"
+        ):
+            self.assertEqual(self.bot.receive(self.msg("/devices")), "lease")
+            req.assert_called_once_with("devices")
+            self.assertEqual(self.bot.receive(self.msg("/ipaddress")), "ip")
+            status = self.bot.receive(self.msg("/status"))
+            for key in ("RAM", "Disk", "Suhu", "Uptime", "%"):
+                self.assertIn(key, status)
+
+    def test_ip_lookup(self):
+        with patch.object(bot, "local", return_value="10.0.0.1"), patch.object(
+            bot.urllib.request, "urlopen"
+        ) as url:
+            url.return_value.__enter__.return_value.read.return_value = json.dumps(
+                dict(
+                    success=True,
+                    ip="192.0.2.5",
+                    country="Indonesia",
+                    country_code="ID",
+                    region="Jakarta",
+                    city="Jakarta",
+                    timezone={"id": "Asia/Jakarta"},
+                    connection=dict(isp="Example", asn=123),
+                )
             )
-            local.assert_not_called()
-            task.assert_not_called()
+            info = bot.ip_info()
+            for word in (
+                "Asia/Jakarta",
+                "Indonesia",
+                "192.0.2.5",
+                "10.0.0.1",
+                "AS123",
+                "Example",
+            ):
+                self.assertIn(word, info)
+            url.side_effect = TimeoutError
+            self.assertIn("10.0.0.1", bot.ip_info())
 
     def test_confirm_once(self):
-        with patch.object(bot, "request", return_value="done") as task:
-            for command, action in [
-                ("/clean", "refresh"),
-                ("/restartservices", "restartservices"),
+        for cmd in ["clean", "restartservices"]:
+            with patch.object(bot, "request", return_value="ok") as req:
+                cb = self.button("/" + cmd)
+                req.assert_not_called()
+                self.assertEqual(self.bot.receive(cb), "ok")
+                self.assertIsNone(self.bot.receive(cb))
+                req.assert_called_once_with(cmd)
+
+    def test_cancel_and_expiry(self):
+        with patch.object(bot, "request") as req:
+            self.bot.receive(self.button("/clean", 1))
+            old = self.button("/clean")
+            new = self.button("/restartservices")
+            self.bot.receive(old)
+            with patch.object(
+                bot.time, "monotonic", return_value=time.monotonic() + 65
+            ):
+                self.bot.receive(new)
+            req.assert_not_called()
+
+    def test_wrong_button_context(self):
+        with patch.object(bot, "request") as req:
+            q = self.button("/clean")["callback_query"]
+            for altered in [
+                {"from": {"id": 2}},
+                {"data": "yes:fake"},
+                {"message": {**q["message"], "message_id": 9}},
+                {"message": {"message_id": 7, "chat": {"id": 1, "type": "group"}}},
             ]:
-                reply = self.bot.receive(self.msg(command))
-                code = reply.split()[-1]
-                self.assertEqual(
-                    self.bot.receive(self.msg("/konfirmasi " + code)), "done"
-                )
-                self.bot.receive(self.msg("/konfirmasi " + code))
-                task.assert_called_once_with(action)
-                task.reset_mock()
+                self.bot.receive({"callback_query": {**q, **altered}})
+            req.assert_not_called()
 
-    def test_expired(self):
-        with patch.object(bot.time, "monotonic", side_effect=[10, 71]), patch.object(
-            bot, "request"
-        ) as task:
-            code = self.bot.receive(self.msg("/refresh")).split()[-1]
-            self.bot.receive(self.msg("/konfirmasi " + code))
-            task.assert_not_called()
+    def test_single_poll(self):
+        with patch.object(bot, "RUNTIME", self.root), patch.object(
+            bot.sp, "run"
+        ) as run, patch.object(bot, "poll") as poll:
+            with (self.root / "poll.lock").open("a") as lock:
+                bot.fcntl.flock(lock, bot.fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    bot.main()
+            run.return_value.returncode = 0
+            with self.assertRaises(SystemExit) as err:
+                bot.main()
+            self.assertEqual(err.exception.code, 78)
+            poll.assert_not_called()
 
-    def test_coordinates(self):
-        self.assertEqual(bot.denah_args("-6.2,106.8 2,5 --sumber auto")[-1], "2.5")
-        self.assertEqual(bot.denah_args("6°12'30\"S 106°14'01\"E 4")[1], "osm")
-        for value in ["1,2 30", "0,230", "0,0; test", "1,1 --sumber xyz"]:
-            with self.assertRaises(ValueError):
-                bot.denah_args(value)
+    def test_remote_conflict(self):
+        with patch.object(
+            bot.urllib.request,
+            "urlopen",
+            side_effect=bot.urllib.error.HTTPError("test", 409, "Conflict", {}, None),
+        ):
+            with self.assertRaises(SystemExit) as err:
+                bot.telegram("test", "getUpdates")
+            self.assertEqual(err.exception.code, 78)
+
+    def test_poll_flow(self):
+        updates = iter(
+            [[{"update_id": 9, **self.msg("/clean")}], TimeoutError, KeyboardInterrupt]
+        )
+
+        def api(method, **kw):
+            if method == "getUpdates":
+                item = next(updates)
+                if isinstance(item, list):
+                    return item
+                self.assertEqual(kw["offset"], 10)
+                self.assertEqual(kw["timeout"], 30)
+                raise item
+            return {"message_id": 7}
+
+        with patch.object(bot, "RUNTIME", self.root), patch.object(
+            bot.time, "sleep"
+        ) as sleep, patch.object(bot, "refresh_alerts", return_value=()):
+            with self.assertRaises(KeyboardInterrupt):
+                bot.poll(api, 1)
+            self.assertEqual((self.root / "ready").read_text(), str(os.getpid()))
+            sleep.assert_called_once_with(5)
+
+    @unittest.skipIf(os.getuid() == 0, "Worker requires a non-root bot UID")
+    def test_worker_roundtrip(self):
+        result = self.root / "result"
+        # Run the actual file handoff in a temporary directory without root or systemd.
+        with patch.object(bot, "RESULT", result), patch.object(
+            actions, "RESULT", result
+        ), patch.object(bot, "RUNTIME", self.root), patch.object(
+            actions, "RUNTIME", self.root
+        ), patch.object(
+            actions.pwd, "getpwnam", return_value=Mock(pw_uid=os.getuid())
+        ), patch.object(
+            bot.time, "sleep", side_effect=lambda _: actions.main()
+        ), patch.object(
+            actions, "SOURCES", []
+        ):
+            self.assertIn(
+                "Perangkat tercatat (0)", self.bot.receive(self.msg("/devices"))
+            )
+            self.assertFalse((self.root / "request").exists())
+            self.assertEqual(result.stat().st_mode & 0o077, 0)
 
     def test_action_boundary(self):
-        with tempfile.TemporaryDirectory() as folder:
-            f = Path(folder) / "request"
-            nonce = "a" * 32
-            f.write_text(nonce + " refreshcheck")
-            self.assertEqual(actions.take(f, os.getuid()), (nonce, "refreshcheck"))
-            self.assertIsNone(actions.take(f, os.getuid() + 1))
-            f.write_text(nonce + " invalid")
-            self.assertIsNone(actions.take(f, os.getuid()))
+        path = self.root / "request"
+        nonce = "f" * 32
+        path.write_text(nonce + " clean")
+        self.assertEqual(actions.take(path, os.getuid()), (nonce, "clean"))
+        self.assertIsNone(actions.take(path, os.getuid() + 1))
+        os.utime(path, (0, 0))
+        self.assertIsNone(actions.take(path, os.getuid()))
+        for invalid in (
+            "other",
+            "refresh",
+            "run",
+            "clean all",
+            "restartservices nginx",
+        ):
+            path.write_text(nonce + " " + invalid)
+            self.assertIsNone(actions.take(path, os.getuid()))
             with self.assertRaises(ValueError):
-                actions.perform("other")
-            f.unlink()
-            f.symlink_to("/etc/hosts")
-            with self.assertRaises(OSError):
-                actions.take(f, os.getuid())
+                actions.perform(invalid)
+        link = self.root / "link"
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            actions.take(link, os.getuid())
 
-    def test_manual_refresh_uses_same_engine(self):
-        with tempfile.TemporaryFile() as lock, patch(
-            "builtins.open", return_value=lock
-        ), patch.object(actions.refresh, "config", return_value={}), patch.object(
-            actions.refresh, "inspect", return_value=(["simulation"], [])
-        ) as inspect:
-            self.assertIn("simulation", actions.perform("refreshcheck"))
-            inspect.assert_called_once_with({}, True)
+    def test_shared_refresh(self):
+        cfg = {"interval_hours": 6}
+        with patch.object(refresh, "LOCK", self.root / "lock"), patch.object(
+            refresh.os, "geteuid", return_value=0
+        ), patch.object(refresh, "STATUS", self.root / "report"), patch.object(
+            refresh, "config", return_value=cfg
+        ), patch.object(
+            refresh, "inspect", return_value=(["ok"], [])
+        ) as inspect, patch.object(
+            refresh, "publish"
+        ) as publish:
+            with patch.object(bot, "request", side_effect=actions.perform):
+                self.assertEqual(
+                    self.bot.receive(self.button("/clean")), refresh.manual()
+                )
+            refresh.manual(True)
+            refresh.scheduled()
+            with refresh.exclusive():
+                self.assertIn("sedang bekerja", actions.perform("clean"))
+                refresh.scheduled()
+            self.assertEqual(
+                inspect.call_args_list,
+                [call(cfg, False), call(cfg, False), call(cfg, True), call(cfg, False)],
+            )
+            publish.assert_called_once_with(cfg, [])
+
+    def test_restart_independent(self):
+        with patch.object(refresh, "exclusive"), patch.object(
+            refresh, "cmd", side_effect=[TimeoutError, "", "active"]
+        ) as cmd:
+            msg = actions.perform("restartservices")
+            self.assertIn("smbd gagal", msg)
+            self.assertIn("cups active", msg)
+            self.assertEqual(
+                cmd.call_args_list,
+                [
+                    call("systemctl", "restart", "smbd", timeout=30),
+                    call("systemctl", "restart", "cups", timeout=30),
+                    call("systemctl", "is-active", "cups"),
+                ],
+            )
+
+    def test_devices(self):
+        dns = self.root / "dnsmasq.leases"
+        dns.write_text(
+            "0 aa:bb:cc:00:00:10 10.0.0.10 printer *\n2 aa:bb:cc:00:00:01 10.0.0.1 expired *"
+        )
+        arp = self.root / "arp"
+        arp.write_text(
+            "header\n10.0.0.10 0x1 0x2 aa:bb:cc:00:00:10 * eth0\n10.0.0.3 0x1 0x2 aa:bb:cc:00:00:03 * eth0\n"
+        )
+        agh = self.root / "leases.json"
+        agh.write_text(
+            json.dumps(
+                {
+                    "leases": [
+                        dict(
+                            ip="10.0.0.2",
+                            hostname="client",
+                            mac="aa:bb:cc:00:00:02",
+                            expires="2099-01-01T00:00:00Z",
+                        )
+                    ]
+                }
+            )
+        )
+        with patch.object(actions, "SOURCES", [dns, agh, arp]):
+            info = actions.perform("devices")
+            self.assertLess(info.index("client"), info.index("printer"))
+            self.assertNotIn("expired", info)
+            self.assertIn("aa:bb:cc:00:00:03", info)
+            self.assertEqual(info.count("10.0.0.10"), 1)
 
 
 if __name__ == "__main__":

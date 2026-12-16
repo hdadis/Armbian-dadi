@@ -91,7 +91,7 @@ class Test(unittest.TestCase):
             )
             for expected in [
                 "monitor.py",
-                "denah.py",
+                "refresh",
                 "actions.py",
                 "refresh.py",
                 "ai-monitor.service",

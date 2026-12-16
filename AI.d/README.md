@@ -6,7 +6,7 @@ Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**.
 
 ## Instalasi utama
 
-Gunakan checkout lengkap dan tepercaya. Jalankan dari konsol lokal pada salinan Armbian 24 ARM64 dengan systemd. Tidak perlu menjalankan `ALL`, `Telegram`, `REFRESH`, atau installer lama. `ALL-AI` membaca HTML game dari file NES dan bagian renderer Python dari Denah yang hash-nya sudah ditetapkan. Blok shell dari kedua file itu tidak dieksekusi.
+Gunakan checkout lengkap dan tepercaya. Jalankan dari konsol lokal pada salinan Armbian 24 ARM64 dengan systemd. Tidak perlu menjalankan `ALL`, `Telegram`, `REFRESH`, atau installer lama. `ALL-AI` membaca HTML game dari file NES dengan hash yang sudah ditetapkan. Blok shell NES tidak dieksekusi.
 
 ```bash
 git clone --branch ai/armbian-optimization --single-branch https://github.com/hdadis/Armbian-dadi.git
@@ -49,17 +49,26 @@ Gunakan token dari BotFather milik bot yang ingin dipertahankan. Rotasi jika tok
 
 | Perintah | Fungsi |
 |---|---|
-| /start, /help, /status, /armbianstatus | Menu, uptime, suhu jika tersedia, load, RAM dan disk |
-| /ipaddress | Alamat lokal dan informasi IP publik lewat ipwho.is hanya ketika diminta |
-| /devices, /devicesconnected | Catatan lease DHCP lokal yang tersedia. Tidak memindai LAN atau memastikan kehadiran perangkat. |
-| /services | Status layanan yang dikenal |
-| /run | Pilihan bernama, misalnya /run status, /run uptime, /run df -h, /run free -h, /run refreshcheck dan /run sudo denah -6.2,106.8 4. Tidak ada shell bebas. |
-| /denah | Koordinat desimal atau DMS dan radius hingga 20 km. Mengirim pratinjau bila berhasil, PNG dan TXT. Koordinat diteruskan ke penyedia peta. OSM default, Gemini opsional lewat menu kredensial 9. Hasil sementara dibersihkan, tidak diunggah via SCP. |
-| /refreshcheck, /refreshstatus | Simulasi dan laporan siklus otomatis terakhir |
-| /refresh, /clean, /cleancache | Pemeliharaan manual tanpa menunggu jadwal timer. Pagar perlindungan cache dan jadwal lama tetap berlaku. /clean all ditolak. |
-| /restartservices | Hanya smbd dan cups yang aktif. Pastikan tidak ada transfer atau pekerjaan cetak sebelum mengonfirmasi. |
+| `/ipaddress` | IP lokal dan detail IP publik, wilayah, zona waktu, ISP dan AS lewat HTTPS ke ipwho.is saat diminta. IP lokal tetap ditampilkan jika koneksi gagal. |
+| `/status` | Uptime, suhu jika tersedia, beban, RAM dan ruang disk root. |
+| `/devices` | IP, nama dan MAC dari lease DHCP lokal yang didukung dan cache ARP. Daftar pasif dapat berisi perangkat yang sudah offline atau melewatkan perangkat tanpa catatan. |
+| `/clean` | Jalankan REFRESH adaptif segera dengan ambang dan perlindungan yang sama seperti timer. Baca bagian REFRESH untuk batas pembersihan. |
+| `/restartservices` | Mulai ulang smbd dan cups saja, termasuk jika sedang berhenti. Pastikan tidak ada transfer atau pekerjaan cetak. Hasil dilaporkan per layanan. |
 
-Pemeliharaan dan restart memerlukan `/konfirmasi KODE` sekali pakai dalam 60 detik dari chat privat pemilik. Gunakan /batal untuk membatalkan. Notifikasi REFRESH dan perubahan lease mengikuti `telegram=yes` serta siklus otomatis. Tidak semua versi AdGuard menyimpan lease dengan format yang didukung.
+Hanya pesan langsung di chat pribadi dengan ID pengirim dan ID chat yang sama dengan ID pemilik diterima. Gunakan perintah persis seperti di atas tanpa argumen. Pesan terusan, grup, alias lama dan pesan berumur lebih dari dua menit diabaikan. Untuk pembersihan atau restart, ketuk **Jalankan** atau **Batal** dalam 60 detik. Permintaan baru menggantikan konfirmasi sebelumnya. Tombol terikat ke pesan dan hanya berlaku sekali.
+
+Untuk memperbarui versi pratinjau, jalankan dari checkout baru yang sudah ditinjau.
+
+```bash
+sudo bash ALL-AI --install --dry-run telegram
+sudo bash ALL-AI --install telegram
+systemctl is-active ai-monitor.service ai-actions.path
+refresh --dry-run
+```
+
+ALL-AI memeriksa hash sebelum memperbarui file lama. Hanya renderer dan drop-in layanan Denah yang identik dengan keluaran pratinjau ALL-AI yang dipensiunkan setelah dicadangkan. Perubahan lokal menghentikan pembaruan agar bisa diperiksa. Kunci lama, paket terpasang dan skrip asli tetap utuh. Bot memakai pustaka standar Python. Menu global lama dihapus saat registrasi dan lima perintah didaftarkan untuk chat pemilik. Rollback file lokal tidak mengembalikan pengaturan menu di Telegram.
+
+Saat startup, bot memeriksa layanan lama, mengambil kunci eksklusif dan menunggu respons pertama getUpdates sebelum menandai siap. Jika layanan lama aktif atau Telegram melaporkan konflik polling/webhook (status keluar 78), periksa pemakai token lain. Setelah konflik diselesaikan, jalankan `sudo systemctl restart ai-monitor`. Uji kelima perintah dengan pemilik dan pastikan akun lain diabaikan. Cek status layanan dan data sebelum serta sesudah tindakan.
 
 Bila migrasi perlu dibatalkan, hentikan ai-monitor dan ai-actions.path sebelum mengembalikan konfigurasi. Aktifkan lagi armbianbot hanya bila sebelumnya aktif dan token lamanya masih sah. Jangan menjalankan dua proses polling bersamaan. Rahasia aplikasi tidak diubah oleh rollback file installer kecuali Anda juga memulihkan transaksi wizard yang bersangkutan.
 
@@ -113,10 +122,12 @@ Jalankan dari checkout yang sudah ditinjau pada Armbian 24 ARM64. Untuk REFRESH,
 ```bash
 sudo bash ALL-AI --prepare refresh
 sudo nano /etc/all-ai/refresh.conf
-sudo bash ALL-AI --dry-run refresh
+refresh --dry-run
 ```
 
-Periksa daftar unit, ruang root, RAM dan peringatan jadwal lain. Untuk satu kali pemeliharaan gunakan `sudo bash ALL-AI --apply refresh`. Mode manual memakai kode dari checkout dan konfigurasi terpasang atau default bila belum dipasang. Mode otomatis memakai salinan terpasang di /usr/local/share/all-ai/refresh.py.
+Periksa daftar unit, ruang root, RAM dan peringatan jadwal lain. Sesudah pemasangan, jalankan **`refresh`** dari direktori mana pun dengan `/usr/local/bin` di PATH. Untuk akun biasa, perintah meminta izin lewat sudo. Untuk melihat bantuan gunakan `refresh --help`. Jalur lengkapnya `/usr/local/bin/refresh`. Jika nama file sudah dipakai program lain, instalasi berhenti tanpa menimpanya.
+
+Terminal, `/clean` dan timer memanggil fungsi pemeriksaan yang sama di `/usr/local/share/all-ai/refresh.py`, membaca `/etc/all-ai/refresh.conf` dan memakai kunci eksklusif `/run/all-ai.lock`. Mode manual tidak menunggu atau menggeser jadwal otomatis. `sudo bash ALL-AI --apply refresh` tetap tersedia dari checkout dan menjalankan versi kode di checkout. Perbarui salinan yang terpasang lewat `sudo bash ALL-AI --prepare refresh`.
 
 Jika hasil simulasi sesuai dan tidak ada jadwal lain, aktifkan otomatisasi opsional.
 
@@ -135,7 +146,7 @@ Timer memeriksa jadwal per jam, dimulai sekitar 15–25 menit setelah boot atau 
 | `min_ram_mib=96`, `nginx_log_mib=64` | Peringatan saat RAM tersedia rendah atau log standar Nginx lokal besar. Rotasi log tetap ditangani logrotate. Tidak mengosongkan RAM atau memotong log. |
 | `dns_check=yes` | Uji DNS lokal hanya bila layanan aktif dan port loopback tersedia. Memakai dig ke example.org, termasuk pada dry-run. Cek status backend Tailscale bila aktif. |
 | `recover=` | Kosong berarti tidak ada start oleh REFRESH. Opsional misalnya `recover=nginx,ai-monitor`. Hanya menerima nginx, ai-monitor, ai-cloudflared, unbound dan AdGuardHome. Satu percobaan start per siklus untuk unit enabled berstatus failed. Layanan aktif atau inactive tidak di-restart, termasuk ketika tes DNS gagal. |
-| `telegram=no` | Ubah menjadi yes untuk pemberitahuan perubahan peringatan otomatis ke pemilik lewat ai-monitor. Bot memeriksa laporan lokal tiap lima menit. Untuk bot ALL-AI versi lama, jalankan kembali `sudo bash ALL-AI --apply telegram` lalu restart ai-monitor sekali saat siap. Bot asli tetap terpisah. |
+| `telegram=no` | Ubah menjadi yes untuk pemberitahuan perubahan peringatan otomatis ke pemilik lewat ai-monitor. Bot memeriksa laporan lokal tiap lima menit. Untuk memperbarui bot, ikuti prosedur migrasi di atas. |
 
 Jika ditemukan pola cleanup.sh atau clean-stb pada cron root/sistem atau timer lama yang dikenal, mode manual dan otomatis hanya memantau. Cron asli tetap berjalan dengan perilaku lamanya. Periksa `sudo crontab -l` dan `systemctl list-timers --all`. Jadwal yang memakai nama kustom atau bot pihak ketiga tidak selalu terdeteksi. REFRESH tidak menghapus, mematikan atau menulis ulang tugas lama.
 
@@ -162,7 +173,6 @@ Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pe
 | 6 AdGuard Home | Akun pertama melalui wizard resmi. Untuk ganti sandi akun lama, siapkan DNS alternatif dan hentikan AdGuardHome saat pemeliharaan. Pilih nama akun dan masukkan 12–72 byte. Perlu python3-bcrypt dan python3-yaml dari `--prepare adguard`. Hanya hash bcrypt akun tersebut yang diganti di YAML milik root berizin privat. Nyalakan kembali setelah selesai, termasuk bila batal, lalu cek login dan DNS. |
 | 7 Tailscale | Memanggil tailscale login setelah persetujuan. Ikuti autentikasi vendor di browser. Pastikan jalur konsol cadangan tersedia dan cek kembali SSH serta rute. |
 | 8 Shinobi dan database | Panduan menuju installer dan panel resmi. Akun tetap dikelola di Shinobi dan oleh administrator database. Wizard tidak mengubah installer atau menyimpan sandi database. |
-| 9 Denah Gemini | Kunci opsional untuk pilihan --sumber gemini atau auto. OSM tidak memerlukan kunci ini. |
 
 Wizard membuat /etc/all-ai berizin 0700 dan file lokal root 0600. Nilai lokal disimpan sebagai teks yang hanya dapat dibaca root, bukan dienkripsi saat tersimpan. File symlink, file dengan beberapa hard link, format yang tidak dikenal atau izin longgar harus diperiksa pemilik terlebih dahulu. Jangan gunakan folder ini untuk file publik.
 
