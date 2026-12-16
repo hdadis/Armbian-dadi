@@ -6,7 +6,7 @@ Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**.
 
 ## Profil FiberHome HG680P
 
-Target pengujian fisik adalah S905X empat inti Cortex-A53, RAM usable 1,8 GiB, root ext4 6,8 GiB dengan sisa 2,7 GiB, HDD NTFS di /mnt/External dan Armbian 24.2 Jammy ARM64. Lihat [anggaran per aplikasi dan batas uji](REPORT.md#fiberhome-hg680p). Tidak ada perubahan kernel, DTB, bootloader, governor atau ukuran ZRAM.
+Ada dua unit uji S905X empat inti Cortex-A53 dengan Armbian 24 Jammy ARM64. Unit 1 GB melaporkan 803 MiB RAM dan root tersisa 4263 MiB. Unit 2 GB melaporkan 1,8 GiB RAM, root ext4 6,8 GiB dengan sisa 2,7 GiB dan HDD NTFS di /mnt/External. Lihat [anggaran per aplikasi dan batas uji](REPORT.md#fiberhome-hg680p). Tidak ada perubahan kernel, DTB, bootloader, governor atau ukuran ZRAM.
 
 Pada mesin ini, mulai dengan audit dan simulasi dari checkout baru. Periksa kembali sesudah setiap tahap. Jangan menjalankan seluruh profil sekaligus tanpa membaca anggaran Shinobi terpisah.
 
@@ -20,9 +20,44 @@ refresh --dry-run
 
 * Installer menghitung ukuran arsip dan ukuran terpasang dari kandidat APT. Cadangan root 768 MiB, ruang kerja 256 MiB dan anggaran binary tambahan diperiksa sebelum pemasangan paket. RAM tersedia minimal 384 MiB untuk tahap APT. Swap tidak dihitung sebagai RAM bebas. Pada simulasi, peringatan kapasitas tetap ditampilkan. Jalur vendor memiliki kebutuhan tambahan.
 * Jalankan `sudo bash ALL-AI --audit` ketika beban nyata sedang berlangsung. Catat memori cgroup saat ini dan puncak bila kernel mendukungnya. Tanda tanya berarti penghitung tidak tersedia. VmHWM adalah puncak RSS satu proses yang masih hidup. Jangan menjumlahkan puncak berbeda sebagai beban serentak.
-* Unbound memakai cache pesan 2 MiB dan RRset 4 MiB. Nilai awal cache AdGuard 2 MiB bila belum ditentukan. Cache kustom termasuk nilai nol tetap dipertahankan. Pada RAM sampai 2 GiB hanya `worker_processes auto` di nginx.conf yang menjadi 2 melalui transaksi file. Nilai numerik tetap utuh. Batas empat koneksi berlaku hanya untuk share External-AI.
-* Aria2 memakai satu tugas RPC, satu koneksi per server dan cache 4 MiB. Sesi privat tetap di /var/lib/ai-aria2 dengan interval simpan 30 menit. Satu pekerjaan CLI atau latar belakang dapat berjalan bersama RPC. yt-dlp memakai satu fragmen dan prioritas rendah, FFmpeg pascaproses diminta memakai satu thread. Hindari konversi audio saat beban kamera tinggi. Jalur media dan file sementara unduhan tetap pada tujuan yang sudah diperiksa, dengan syarat minimal 2 GiB bebas saat mulai.
+* Aria2 memakai satu tugas RPC dan satu koneksi per server. Sesi privat tetap di /var/lib/ai-aria2 dengan interval simpan 30 menit. Satu pekerjaan CLI atau latar belakang dapat berjalan bersama RPC. yt-dlp memakai satu fragmen dan prioritas rendah, FFmpeg pascaproses diminta memakai satu thread. Hindari konversi audio saat beban kamera tinggi. Jalur media dan file sementara unduhan tetap pada tujuan yang sudah diperiksa, dengan syarat minimal 2 GiB bebas saat mulai.
 * Gunakan folder khusus yang tidak dapat dimodifikasi pengguna lain. Jangan mengubah tujuan melalui klien RPC. Periksa izin NTFS sesuai UID akun unduhan. Installer tidak melakukan chmod rekursif ataupun memformat HDD. Saat mengganti drive, periksa mount dan UUID dulu.
+
+### Profil RAM otomatis
+
+`--audit` dan instalasi terpandu menampilkan profil berdasarkan `MemTotal` di `/proc/meminfo`. Beban sesaat dan swap ZRAM tidak mengubah profil. `MemAvailable` digunakan terpisah untuk memutuskan apakah tahap aman dijalankan.
+
+| Pengaturan ALL-AI | 1 GB, sampai 1024 MiB | 2 GB, di atas 1024 sampai 2048 MiB |
+|---|---:|---:|
+| Cache pesan dan RRset Unbound | 1 dan 2 MiB | 2 dan 4 MiB |
+| Kueri per thread dan outgoing-range | 64 dan 128 | 128 dan 256 |
+| Cache awal AdGuard Home | 1 MiB | 2 MiB |
+| Worker Nginx jika semula `auto` | 1 | 2 |
+| Koneksi Samba pada share External-AI | 2 | 4 |
+| Cache disk Aria2 | 2 MiB | 4 MiB |
+| Paket per pembacaan metadata APT | 48 | 128 |
+
+Di atas 2048 MiB, nilai Nginx dipertahankan dan batas aplikasi lain mengikuti kolom 2 GB. Nilai worker numerik, termasuk nilai 2 yang pernah diterapkan versi lama, tetap dipertahankan. Jika cache AdGuard lebih besar dari profil, mode terpandu meminta izin untuk menurunkannya. Tekan Enter untuk mempertahankan nilainya. Cache nol tetap nonaktif. File Unbound, Samba dan downloader yang dikenali sebagai keluaran ALL-AI dapat dimigrasikan melalui transaksi file. Perubahan lokal yang tidak dikenali menghentikan penimpaan.
+
+REFRESH tetap memperingatkan pada 15% RAM tersedia, sekitar 120 MiB dari 803 MiB dan 276 MiB dari 1843 MiB. Pengaman APT 384 MiB, Shinobi 640 MiB, cadangan eMMC, urutan Shinobi sebelum Tailscale dan konfigurasi ZRAM tetap berlaku pada kedua profil. Angka cache tidak membatasi seluruh memori proses.
+
+### Melanjutkan setelah penolakan APT
+
+Jika commit `83c04d0` menampilkan `APT akan mengubah paket lama`, lanjutkan dari checkout lengkap cabang `ai/armbian-optimization`. Tidak perlu memasang ulang OS atau menghapus repositori vendor yang sudah aktif. Periksa perubahan lokal sebelum menarik revisi baru.
+
+```bash
+git switch ai/armbian-optimization
+git pull --ff-only
+sudo bash ALL-AI --install --dry-run
+```
+
+Periksa profil, anggaran, daftar dependensi dan versi lama → baru. Jika sudah sesuai dan tersedia image cadangan, jalankan `sudo bash ALL-AI --install` di terminal lokal. Untuk tahap tertentu, misalnya `sudo bash ALL-AI --install base`. Simulasi membaca indeks yang ada. Instalasi terpandu menyegarkan indeks sehingga rencana saat pemasangan bisa berbeda.
+
+* `--install` dan `--prepare` hanya meminta paket yang belum terpasang. Tidak ada `apt upgrade` atau `full-upgrade`. Pembaruan paket lama harus terkait dengan kebutuhan versi dependensi tahap itu dan berasal dari Jammy Updates atau Security. Sumber vendor tetap bisa menyediakan aplikasi baru. Paket lama dari sumber lain atau relasi yang tidak bisa dibuktikan memerlukan peninjauan manual.
+* Persetujuan pemasangan awal tidak menyetujui pembaruan dependensi. Setiap tahap yang perlu mengubah versi menampilkan daftar dan meminta `y` atau `Y`. Enter menolak transaksi tersebut. Modul independen dapat lanjut dan meminta izin tersendiri. Tahap yang ditolak tetap dilaporkan dan dapat diulang.
+* Penghapusan, downgrade, penimpaan paket yang ditahan serta perubahan kernel, DTB, bootloader, firmware dan paket inti Armbian diblokir. Jangan melepas proteksi untuk memaksa pemasangan. Periksa sumber APT dan ketergantungan paket bila rencana ditolak.
+* Sebelum eksekusi, installer mengulang simulasi dan memeriksa kembali RAM serta ruang root. Anggaran mencakup ukuran penuh versi baru beserta arsipnya tanpa mengurangi ukuran versi lama. Pemeriksaan sementara di `/run` membandingkan transaksi APT dengan versi yang disetujui sebelum dpkg. Bila rencana berubah atau pemeriksaan tidak bisa dijalankan, ulangi dry-run dan periksa penyebabnya. Tidak ada pengaturan APT permanen yang dipasang untuk pemeriksaan ini.
+* `--rollback` memulihkan file konfigurasi yang dicadangkan. Perubahan paket dan efek skrip vendor memerlukan pemulihan tersendiri dari image. Instalasi resmi Shinobi tetap berjalan di luar kebijakan transaksi paket ALL-AI. Tinjau sebelum menyetujuinya.
 
 ### Rekaman Shinobi di HDD
 
@@ -136,7 +171,7 @@ sudo bash ALL-AI --apply moc
 moc432
 ```
 
-`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh dan pengaman Unbound sebelum APT, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Periksa anggaran ruang paket, cadangan dan RAM sesuai profil HG680P. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
+`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. `--prepare` mengikuti [kebijakan APT per tahap](#melanjutkan-setelah-penolakan-apt) dan dapat menyiapkan file REFRESH atau pengaman Unbound sebelum APT. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Periksa anggaran ruang paket, cadangan dan RAM sesuai profil HG680P. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
 
 ## Konfigurasi dan aktivasi
 

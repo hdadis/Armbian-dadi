@@ -95,6 +95,7 @@ class Install(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.mock(app, "trusted")
+        self.mock(app.apt_policy, "RUNTIME", str(self.root))
         self.mock(app, "STATE", self.root / "backups")
         self.mock(app, "SYSTEM", str(self.root / "system/") + "/")
         self.mock(app, "AGH", self.root / "AdGuardHome.yaml")
@@ -182,7 +183,8 @@ class Install(unittest.TestCase):
     def write(self, *cmd):
         if cmd[:2] == ("apt-get", "-y"):
             self.assertEqual(
-                dns.FRAGMENT.read_bytes(), (app.HERE / "unbound.conf").read_bytes()
+                dns.FRAGMENT.read_bytes(),
+                app.capacity.SMALL.unbound((app.HERE / "unbound.conf").read_bytes()),
             )
             self.assertEqual(dns.DEFAULTS.read_text(), "RESOLVCONF=false\n")
             self.assertIn("ConditionPathExists=", dns.GUARD.read_text())

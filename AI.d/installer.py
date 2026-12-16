@@ -27,6 +27,7 @@ import schedules
 import capacity
 import cctv
 import localdns
+import apt_policy
 
 sys.path.pop(0)
 
@@ -111,9 +112,9 @@ def listeners():
 
 
 def installed(pkg):
-    return (
-        capture("dpkg-query", "-W", "-f=${Status}", pkg, optional=True)
-        == "install ok installed"
+    return capture("dpkg-query", "-W", "-f=${Status}", pkg, optional=True) in (
+        "install ok installed",
+        "hold ok installed",
     )
 
 
@@ -138,6 +139,7 @@ def audit():
         print(cmd, shutil.which(cmd) or "-")
     if shutil.which("lsblk"):
         print(capture("lsblk", "-o", "NAME,TYPE,TRAN,FSTYPE,SIZE,UUID,MOUNTPOINTS"))
+    capacity.describe()
     capacity.usage(SERVICES)
     print("Root MiB bebas", shutil.disk_usage("/").free // 2**20)
     if shutil.which("ss"):
@@ -407,7 +409,7 @@ def drive(plan, uuid, user=None):
     plan.checks.append(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
 
 
-def dns_config(raw, lists, exceptions=False, bind_hosts=None):
+def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False):
     import yaml
 
     cfg = yaml.safe_load(raw)
@@ -425,8 +427,9 @@ def dns_config(raw, lists, exceptions=False, bind_hosts=None):
         fallback = dns.get("fallback_dns", [])
         dns["fallback_dns"] = list(dict.fromkeys(fallback + old))
         dns["upstream_dns"] = ["127.0.0.1:5335"]
-    if dns.get("cache_size") is None:
-        dns["cache_size"] = 2097152
+    target = capacity.profile().adguard_mib * capacity.MIB
+    if dns.get("cache_size") is None or (reduce_cache and dns["cache_size"] > target):
+        dns["cache_size"] = target
     if lists:
         if any(
             "gabungan_stabil.txt" in f.get("url", "") for f in cfg.get("filters", [])
@@ -535,10 +538,13 @@ def free_port(port, busy, target, addr="*", owner=None):
     )
 
 
-def nginx_workers(raw):
+def nginx_workers(raw, workers=2):
     # Preserve numeric settings, comments and all vhosts.
     return re.sub(
-        r"(?m)^([ \t]*worker_processes[ \t]+)auto([ \t]*;)", r"\g<1>2\2", raw, count=1
+        r"(?m)^([ \t]*worker_processes[ \t]+)auto([ \t]*;)",
+        lambda m: f"{m[1]}{workers}{m[2]}",
+        raw,
+        count=1,
     )
 
 
@@ -624,10 +630,15 @@ def unbound_plan(plan, busy):
                 ),
                 f"Konflik: {p}",
             )
+    template = (HERE / "unbound.conf").read_bytes()
     plan.managed(
         dest,
-        (HERE / "unbound.conf").read_bytes(),
-        prior=("8e18e70f8c840df3c01ca0b0e46cae0fc8b7f45de5da55254f53088126c75289",),
+        capacity.profile().unbound(template),
+        prior=(
+            digest(template),
+            digest(capacity.SMALL.unbound(template)),
+            "8e18e70f8c840df3c01ca0b0e46cae0fc8b7f45de5da55254f53088126c75289",
+        ),
     )
 
 
@@ -653,9 +664,10 @@ def modules(plan, args, names, busy):
     addr = local_address(args.bind)
     if names & {"nginx", "nes", "ariang"}:
         main = Path("/etc/nginx/nginx.conf")
-        if main.is_file() and capacity.memory()["MemTotal"] <= 2048:
+        workers = capacity.profile().nginx
+        if main.is_file() and workers:
             raw = main.read_text()
-            updated = nginx_workers(raw)
+            updated = nginx_workers(raw, workers)
             if updated != raw:
                 plan.add(main, updated, replace=True)
                 plan.checks.append(["nginx", "-t"])
@@ -687,7 +699,11 @@ def modules(plan, args, names, busy):
             plan.add(
                 AGH,
                 dns_config(
-                    raw, args.blocklists, getattr(args, "exceptions", False), hosts
+                    raw,
+                    args.blocklists,
+                    getattr(args, "exceptions", False),
+                    hosts,
+                    getattr(args, "reduce_cache", False),
                 ),
                 replace=True,
             )
@@ -749,11 +765,17 @@ def modules(plan, args, names, busy):
     root preexec = /usr/bin/mountpoint -q {EXT}
     root preexec close = yes
 """
+
         # Limit only this share. Keep synchronous client flush requests intact.
+        def limits(count):
+            return share + f"    max connections = {count}\n    strict sync = yes\n"
+
         plan.managed(
             "/etc/samba/all-ai.conf",
-            share + "    max connections = 4\n    strict sync = yes\n",
-            prior=(digest(share.encode()),),
+            limits(capacity.profile().samba),
+            prior=tuple(
+                digest(body.encode()) for body in (share, limits(2), limits(4))
+            ),
         )
         plan.checks.append(["testparm", "-s", "--section-name=External-AI"])
     if "moc" in names:
@@ -918,11 +940,14 @@ LoadCredential=owner:/etc/all-ai/owner""",
     if "downloader" in names:
         user = account(args.user)
         free_port(6800, busy, SYSTEM + "ai-aria2.service", "127.0.0.1", "aria2c")
+        template = (HERE / "download").read_bytes()
         plan.managed(
             "/usr/local/bin/ai-download",
-            (HERE / "download").read_bytes(),
+            capacity.profile().downloader(template),
             0o755,
             (
+                digest(template),
+                digest(capacity.SMALL.downloader(template)),
                 "b3f5f321ec73936149d8ab947aaab9dcfaf246849cc886d1b7449ba591532735",
                 "1a71a984c655c52b5dbec3a1113a124fa832d16a13f02c78dd3be0c3217e9231",
             ),
@@ -1055,6 +1080,12 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
     if not missing:
         return
     opts = [
+        "-o",
+        "APT::Get::Upgrade-By-Source-Package=false",
+        "-o",
+        "APT::Get::allow-Downgrades=false",
+        "-o",
+        "APT::Get::allow-Change-Held-Packages=false",
         "--no-remove",
         "--no-upgrade",
         "--no-install-recommends",
@@ -1063,20 +1094,35 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
     ]
     report = capture("apt-get", "-s", *opts)
     print(report)
-    need(
-        not re.search(r"(?m)^(Remv |Inst \S+ \[)", report),
-        "APT akan mengubah paket lama",
-    )
     if apply and "tailscale" not in names:
         need(
             not re.search(r"(?m)^(?:Inst|Conf) tailscale(?::\S+)?(?:\s|$)", report),
             "APT akan memasang atau mengonfigurasi Tailscale di luar tahapnya.",
         )
-    capacity.packages(report, capture, names, apply or budget_only)
+    changes = apt_policy.parse(report, missing)
+    metadata = {} if apt_policy.updates(changes) else None
+    budget = capacity.packages(report, capture, names, apply or budget_only, metadata)
+    apt_policy.justify(changes, missing, metadata)
+    apt_policy.approve(changes, apply, credentials.yes)
     if apply:
+        need(changes, "Rencana APT kosong")
 
         def install():
-            run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)
+            latest = capture("apt-get", "-s", *opts)
+            need(
+                apt_policy.actions(latest) == apt_policy.actions(report),
+                "Rencana APT berubah. Ulangi simulasi dan tinjau kembali.",
+            )
+            with apt_policy.guard(changes) as guard:
+                capacity.check(budget)
+                run(
+                    "apt-get",
+                    "-y",
+                    "-o",
+                    "Dpkg::Options::=--force-confold",
+                    *guard,
+                    *opts,
+                )
             need(all(installed(p) for p in missing), "Paket tidak lengkap")
 
         if "unbound" in missing or re.search(

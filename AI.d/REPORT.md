@@ -8,6 +8,27 @@ Profil perangkat dari revisi 3816321 dengan koreksi urutan pemasangan. Profil ya
 
 **Keputusan pemasangan.** Paket profil lengkap hasil simulasi muat dalam anggaran awal, dengan margin sekitar 333 MiB di luar cadangan dan ruang kerja. Instalasi vendor Shinobi dan puncak RAM saat seluruh aplikasi berjalan bersamaan belum dapat dipastikan. Pada STB ini, tinjau tahap Shinobi secara terpisah sebelum menjalankannya. [Langkah pemasangan dan rollback](README.md#profil-fiberhome-hg680p).
 
+### Regresi APT dan profil RAM
+
+Pemilik mengonfirmasi bahwa uji fisik commit `83c04d0` melewati konflik port DNS sebelumnya. Dry-run berhenti pada pemeriksaan yang menolak setiap baris `Inst nama [versi lama]`. Perubahan berikut diuji di lingkungan terisolasi. [Petunjuk melanjutkan instalasi](README.md#melanjutkan-setelah-penolakan-apt).
+
+**Kebijakan transaksi.** Target eksplisit `apt-get install` tetap dibatasi pada paket modul yang belum ada. Simulasi mengenali versi lama, kandidat dan asal pembaruan. Perbandingan versi memakai `dpkg --compare-versions`, termasuk epoch dan tanda tilde. Pemeriksaan metadata menelusuri Depends, Pre-Depends, Breaks, Conflicts serta ketergantungan balik dengan versi persis, misalnya pustaka GCC. Kandidat pembaruan harus terkait dengan modul yang diminta dan berasal dari Ubuntu Jammy Updates/Security. Relasi yang tidak terurai dapat mengakibatkan penolakan konservatif. Penghapusan, downgrade, paket boot, kernel, DTB, firmware, keluarga Armbian dan LibreOffice tetap diblokir.
+
+Simulasi dan pemeriksaan gabungan tidak memberikan izin. Versi lama dan baru ditampilkan untuk disetujui per tahap. Sebelum eksekusi, simulasi diulang dan dibandingkan, kemudian kapasitas diperiksa lagi. Hook sementara `DPkg::Pre-Install-Pkgs` protokol 2 memeriksa transaksi final. Tidak ada upgrade sistem menyeluruh atau downgrade untuk rollback. Installer resmi Shinobi tetap utuh dan menggunakan mekanisme vendor sendiri.
+
+**Simulasi tambahan Jammy.** Database dpkg tiruan berisi 68 paket dari rilis awal Jammy ARM64, termasuk Python 3.10.4, libexpat1, GCC 12, libstdc++6, libx11-6 dan libcairo2. Indeks Jammy, Updates dan Security menggunakan main dan universe. Profil lengkap juga memakai indeks Cloudflare, Ookla dan Tailscale. Daftar awal ini merupakan rekonstruksi untuk pengujian, sehingga jumlah aktual di STB dapat berbeda.
+
+| Pemeriksaan | Hasil |
+|---|---|
+| APT host dengan indeks ARM64, tanpa vendor | 21 pembaruan pada simulasi pembanding. Dengan pembaruan otomatis paket satu sumber dibatasi, 17 pembaruan dan 512 paket baru. Simulasi terpisah 14 modul nonvendor terhadap basis yang sama diterima. |
+| APT 2.4.15 ARM64 melalui QEMU dengan tiga vendor | 520 paket baru, 17 pembaruan, 0 penghapusan, 24 paket tidak diperbarui. Contoh python3.10 `3.10.4-3` → `3.10.12-1~22.04.19` dan libcairo2 `1.16.0-5ubuntu2` → `1.16.0-5ubuntu2.1`. |
+| Anggaran kedua profil pada rencana lengkap tersebut | Arsip 288,4 MiB dan ukuran terpasang 976,8 MiB. Termasuk tambahan 112 MiB, ruang kerja 256 MiB dan cadangan 768 MiB, total 2402 MiB. Sisa di luar anggaran 1861 MiB dari 4263 MiB atau 362 MiB dari 2764 MiB. Di luar kebutuhan tambahan installer vendor Shinobi. |
+| Pengaman sebelum dpkg | APT host terisolasi dengan tiga paket baru dan satu pembaruan libssl3. Rencana cocok mencapai pengganti dpkg `/bin/false` yang sengaja menghentikan eksekusi. Versi yang diubah ditolak hook sebelum langkah itu. Tidak ada instalasi sistem. |
+
+**Profil perangkat.** MemTotal 803 MiB memilih profil 1 GB. MemTotal 1843 MiB memilih profil 2 GB. [Tabel konfigurasi](README.md#profil-ram-otomatis) mencakup Unbound, AdGuard, Nginx, Samba, Aria2 dan jumlah paket per pembacaan metadata. Cache AdGuard yang sudah ditentukan hanya diturunkan dengan persetujuan. Ambang RAM, eMMC dan Shinobi tetap berlaku. Pada 576 MiB tersedia, syarat awal APT terpenuhi tetapi Shinobi baru masih di bawah ambang 640 MiB. Uji konfigurasi Unbound profil 1 GB melalui QEMU ARM64 menerima kueri UDP dan TCP lokal pada 5335 dengan record statis. Skrip downloader hasil profil 1 GB lulus bash -n dan ShellCheck.
+
+**Batas verifikasi.** Belum ada pemasangan dpkg nyata, pengujian beban 24/7 atau pengukuran puncak RAM kedua profil pada perangkat. Uji kembali dry-run dan satu tahap terpilih, penolakan izin, pemeriksaan hook di /run, perilaku layanan setelah pembaruan, DNS eksternal, reboot dan kondisi RAM rendah pada salinan sistem yang dapat dipulihkan. Simpan image sebelumnya. Pemulihan file tidak membatalkan perubahan paket.
+
 ### Regresi DNS pada HG680P 1 GB
 
 Pemilik melaporkan instalasi berhenti setelah penambahan sumber vendor. Pada unit ini RAM total 803 MiB, tersedia 576 MiB dan root tersisa 4263 MiB. NetworkManager mengelola file biasa `/etc/resolv.conf` dengan `nameserver 8.8.8.8`. `systemd-resolved` memakai TCP dan UDP `127.0.0.53:53`. Profil ini terpisah dari unit 1,8 GiB di atas.
@@ -28,7 +49,7 @@ Pemilik melaporkan installer resmi Shinobi pernah gagal pada HG680P yang sudah d
 * Enam tes regresi di `test_deploy.py` memeriksa urutan paket dan tahap secara eksplisit, penolakan bawaan setelah kegagalan APT atau installer atau penundaan Shinobi, persetujuan khusus sebelum paket Tailscale, Tailscale mandiri, pemisahan simulasi dan pemasangan gabungan, serta dependensi tak langsung. REFRESH dan Telegram tetap diproses ketika Tailscale ditunda. Persetujuan melanjutkan Tailscale tidak menghapus status gagal atau tertunda pada Shinobi.
 * Simulasi APT terisolasi Jammy ARM64 dari daftar modul awal hingga dan termasuk prasyarat Shinobi menghasilkan 580 paket tanpa tindakan Inst atau Conf untuk Tailscale, 0 upgrade dan 0 penghapusan. Simulasi ini memakai status dpkg kosong dan profil PipeWire. Uji urutan memakai layanan dan installer tiruan. Jalankan uji fisik dari image bersih sebelum merge, termasuk skenario menolak Tailscale lalu mencoba Shinobi kembali. Tailscale yang sudah ada tidak dicopot atau dihentikan.
 
-### Ruang dan sumber beban RAM
+### Ruang dan sumber beban RAM pada profil 2 GB
 
 Simulasi APT Jammy ARM64 tanpa rekomendasi, metadata rilis dasar dan tiga vendor, database dpkg kosong. Setiap baris dihitung sendiri dari Size dan Installed-Size untuk versi persis yang dipilih. Jangan menjumlahkan baris karena banyak dependensi dipakai bersama. Nilai dalam MiB. Kolom terakhir menunjukkan beban yang harus diukur untuk mendapatkan puncak RAM pada perangkat.
 
@@ -65,7 +86,7 @@ Untuk Shinobi, mulai pengujian dengan satu kamera dan stream yang dapat direkam 
 
 ### Hasil revisi HG680P
 
-* Tujuh rangkaian berjumlah **135 tes** (15 + 9 + 13 + 38 + 24 + 19 + 17) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
+* Delapan rangkaian berjumlah **150 tes** (15 + 9 + 13 + 38 + 24 + 19 + 17 + 15) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
 * bash -n, ShellCheck untuk skrip ALL-AI, audit, wizard pseudo-terminal, nginx -t, unbound-checkconf, testparm Samba 4.17.12 dengan direktori uji, audio virtual, rotasi dan autoclean terisolasi lulus. Verifikasi systemd mode user mencakup enam unit sebelumnya dan ai-cctv.service dengan UUID uji. Opsi findmnt dan mount dikonfirmasi tersedia pada util-linux Jammy ARM64. Tidak ada aktivasi kamera atau bind mount sungguhan.
 * REFRESH memeriksa kapasitas dan suhu HDD hanya pada I/O aktif yang terdeteksi dan status daya aktif. Pembacaan dapat dilewati pada USB bridge yang tidak mengekspos indikator ini. Pastikan perilaku sleep melalui pengamatan fisik. Log pada ZRAM terverifikasi mendapat ambang rendah 20% dan jeda tulis privat di bawah 5 MiB. Tidak ada perubahan ZRAM, hardware, kernel, DTB, bootloader, governor, installer Shinobi atau menu Telegram.
 * Sebelum menerima untuk produksi, uji reboot dengan HDD terpasang dan tanpa HDD pada sistem uji. Konfirmasi folder rekaman dasar kosong dan terkunci ketika bind tidak tersedia. Uji izin NTFS, UUID salah, ruang menipis, pemulihan mount, tujuan kamera kustom dan penyimpanan tambahan. Hanya jalur standar yang ditangani guard. Pastikan unduhan tidak jatuh ke root. Periksa I/O eMMC, antrean cetak, log, data dan stabilitas selama minimal 24 jam. Hasil ini belum memvalidasi operasi 24/7.
@@ -119,6 +140,7 @@ shellcheck ALL-AI AI.d/moc432 AI.d/download AI.d/refresh
 /usr/bin/python3 -B AI.d/test_adaptive.py
 /usr/bin/python3 -B AI.d/test_hg680p.py
 /usr/bin/python3 -B AI.d/test_dns.py
+/usr/bin/python3 -B AI.d/test_apt.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```

@@ -58,6 +58,7 @@ def ensure(app, name, changed=False, reload=False):
 
 
 def artifact(app, args, name, folder):
+    app.capacity.check((96 if name == "adguard" else 16) * 2**20)
     url, sha = ARCHIVES[name]
     dest = folder / url.rsplit("/", 1)[1]
     app.run(
@@ -239,8 +240,20 @@ def stage_adguard(app, args, folder):
         not app.AGH.stat().st_mode & 0o007,
         "Batasi izin AdGuardHome.yaml sebelum integrasi",
     )
+    import yaml
+
     old = app.AGH.read_text()
     hosts = adguard_hosts(app, args, old)
+    cache = yaml.safe_load(old)["dns"].get("cache_size")
+    limit = app.capacity.profile().adguard_mib
+    args.reduce_cache = (
+        isinstance(cache, int)
+        and cache > limit * 2**20
+        and app.credentials.yes(
+            f"Turunkan cache AdGuard dari {cache} byte ke {limit} MiB sesuai profil RAM?"
+        )
+    )
+
     args.blocklists = args.blocklists or app.credentials.yes(
         "Tambahkan 19 sumber filter jika belum ada?"
     )
@@ -249,7 +262,12 @@ def stage_adguard(app, args, folder):
     )
     was_active = active(app, "AdGuardHome")
     if was_active:
-        if app.dns_config(old, args.blocklists, args.exceptions, hosts) == old:
+        if (
+            app.dns_config(
+                old, args.blocklists, args.exceptions, hosts, args.reduce_cache
+            )
+            == old
+        ):
             app.localdns.verify_adguard(app)
             print("Konfigurasi DNS sudah sesuai")
             return
@@ -658,6 +676,7 @@ def install(app, options):
         "Pasang paket dan terapkan modul tersebut? APT dapat memulai layanan. Siapkan backup dan akses lokal."
     ):
         raise Pending("dibatalkan")
+    app.capacity.describe()
     app.capacity.check()
     app.run("apt-get", "update")
     if set(names) & (

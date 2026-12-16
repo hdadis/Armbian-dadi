@@ -167,6 +167,7 @@ class Device(unittest.TestCase):
             self.assertIn(text, out.getvalue())
 
     def test_package_metadata(self):
+        self.put("proc/meminfo", "MemTotal: 1887436 kB")
         report = "Inst foo (1.2 jammy [arm64])\nInst bar:arm64 (3 jammy [arm64])"
         metadata = "Package: foo\nVersion: 1.2\nSize: 200\nInstalled-Size: 1\n\nPackage: bar\nVersion: 3\nInstalled-Size: 2\nSize: 400\n"
         self.assertEqual(
@@ -192,6 +193,7 @@ class Device(unittest.TestCase):
         budget.check(apply=False)
 
     def test_dns_and_workers(self):
+        self.put("proc/meminfo", "MemTotal: 1887436 kB")
         self.assertEqual(
             app.nginx_workers("worker_processes auto; # ok"), "worker_processes 2; # ok"
         )

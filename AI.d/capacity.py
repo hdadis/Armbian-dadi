@@ -1,5 +1,6 @@
 """Conservative install budget and read-only Linux memory accounting."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
@@ -22,15 +23,62 @@ def memory():
     }
 
 
-def package_sizes(report, capture):
-    selected = re.findall(r"^Inst (\S+) \((\S+)", report, re.M)
-    if not selected:
-        if re.search(r"^Inst ", report, re.M):
-            raise ValueError("Format simulasi paket tidak dikenali")
-        return 0, 0
+@dataclass(frozen=True)
+class Profile:
+    label: str
+    nginx: int
+    samba: int
+    adguard_mib: int
+    aria_mib: int
+    batch: int
+
+    def unbound(self, template):
+        if self != SMALL:
+            return template
+        return (
+            template.replace(b"msg-cache-size: 2m", b"msg-cache-size: 1m")
+            .replace(b"rrset-cache-size: 4m", b"rrset-cache-size: 2m")
+            .replace(b"num-queries-per-thread: 128", b"num-queries-per-thread: 64")
+            .replace(b"outgoing-range: 256", b"outgoing-range: 128")
+        )
+
+    def downloader(self, template):
+        return template.replace(
+            b"--disk-cache=4M", f"--disk-cache={self.aria_mib}M".encode()
+        )
+
+
+SMALL = Profile("HG680P 1 GB", 1, 2, 1, 2, 48)
+STANDARD = Profile("HG680P 2 GB", 2, 4, 2, 4, 128)
+LARGE = Profile("di atas 2 GiB", 0, 4, 2, 4, 128)
+
+
+def profile(mem=None):
+    total = (memory() if mem is None else mem)["MemTotal"]
+    if total <= 0:
+        raise ValueError("MemTotal tidak valid")
+    return SMALL if total <= 1024 else STANDARD if total <= 2048 else LARGE
+
+
+def describe():
+    mem = memory()
+    p = profile(mem)
+    print(
+        f"Profil {p.label}, RAM {mem['MemTotal']} MiB, tersedia {mem['MemAvailable']} MiB. "
+        f"Nginx {p.nginx or 'tetap'}, Samba {p.samba} koneksi, cache awal AdGuard {p.adguard_mib} MiB, Aria2 {p.aria_mib} MiB."
+    )
+
+
+def package_sizes(report, capture, metadata=None):
+    selected = re.findall(r"^Inst (\S+) (?:\[[^\]]+\] )?\(([^ )]+)", report, re.M)
+    if len(selected) != len(re.findall(r"^Inst ", report, re.M)):
+        raise ValueError("Format simulasi paket tidak dikenali")
     compressed = unpacked = 0
-    for pos in range(0, len(selected), 128):
-        batch = selected[pos : pos + 128]
+    if not selected:
+        return 0, 0
+    limit = profile().batch
+    for pos in range(0, len(selected), limit):
+        batch = selected[pos : pos + limit]
         data = capture(
             "apt-cache", "show", *(f"{name}={version}" for name, version in batch)
         )
@@ -42,6 +90,10 @@ def package_sizes(report, capture):
                 )
             )
             if len(fields) == 4:
+                if metadata is not None:
+                    metadata[fields["Package"]] = re.findall(
+                        r"^(Depends|Pre-Depends|Breaks|Conflicts): (.+)$", block, re.M
+                    )
                 sizes[fields["Package"], fields["Version"]] = (
                     int(fields["Size"]),
                     int(fields["Installed-Size"]) * 1024,
@@ -70,16 +122,18 @@ def check(extra=0, apply=True, min_ram=384):
         print(message)
 
 
-def packages(report, capture, names, apply):
-    archive, installed = package_sizes(report, capture)
+def packages(report, capture, names, apply, metadata=None):
+    archive, installed = package_sizes(report, capture, metadata)
     print(f"APT arsip {archive/MIB:.1f} MiB, terpasang {installed/MIB:.1f} MiB")
     # Include room for the pinned binaries and their compressed staging files.
     extra = (96 if "adguard" in names else 0) + (16 if "ariang" in names else 0)
-    check(archive + installed + extra * MIB, apply)
+    budget = archive + installed + extra * MIB
+    check(budget, apply)
     if "shinobi" in names:
         print(
             "Paket vendor Shinobi, npm, DB dan rekaman di luar simulasi APT. Periksa sebelum tahap vendor."
         )
+    return budget
 
 
 def read(path):
