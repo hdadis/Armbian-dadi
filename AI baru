@@ -41,9 +41,9 @@
 #   /status detail menampilkan ringkasan OCR dan swap. /ipaddress menggunakan
 #   ipapi.co dengan ipinfo.io sebagai cadangan. Nama perangkat lokal dapat diisi
 #   di /var/lib/ai-native/device_names.json (objek JSON dengan kunci IP/MAC).
-#   /devices memakai cache ip neigh, /run hanya perintah bot. /restartservices
-#   meminta systemd me-restart Samba/CUPS yang aktif. Speedtest memakai CLI
-#   yang ada atau paket speedtest-cli distribusi. Lisensi Ookla terpisah.
+#   /devices memakai cache ip neigh, /run hanya perintah bot.
+#   /speedtest memakai Ookla jika disetujui saat instalasi. Alternatifnya CLI
+#   yang tersedia. N/A berarti nilai tidak dilaporkan. Hasil memuat IP publik.
 # - REFRESH: cache aplikasi setiap 5 jam. clean-emmc, clean-yt, restart-dns,
 #   refresh-web terpisah. Tidak mengosongkan database AdGuard, antrean CUPS,
 #   Trash, cache sistem atau swapfile. Tidak menghapus file unduhan pengguna.
@@ -299,28 +299,67 @@ No external links or executable content. Case:\n"""
     return out.getvalue()
 
 
+OOKLA = Path("/opt/ai-native/ookla/speedtest")
+SPEED_START = "🚀 Speedtest berjalan, biasanya 30–60 detik. Hasil dikirim otomatis ke sini."
+
+
+def speed_result(d):
+    import math
+
+    def metric(value, scale=1, digits=1, unit=""):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            return "N/A"
+        return f"{value*scale:.{digits}f}{unit}"
+
+    server = d.get("server") or {}
+    if isinstance(d.get("download"), dict):
+        # Ookla reports bytes per second. speedtest-cli reports bits per second.
+        dl = metric(d["download"]["bandwidth"], 8e-6, 2, " Mbps")
+        ul = metric(d["upload"]["bandwidth"], 8e-6, 2, " Mbps")
+        ping = d.get("ping") or {}
+        latency, jitter = ping.get("latency"), ping.get("jitter")
+        isp, ip = d.get("isp"), (d.get("interface") or {}).get("externalIp")
+        host, city = server.get("name"), server.get("location")
+        url = (d.get("result") or {}).get("url")
+    else:
+        dl = metric(d["download"], 1e-6, 2, " Mbps")
+        ul = metric(d["upload"], 1e-6, 2, " Mbps")
+        latency, jitter = d.get("ping"), None
+        client = d.get("client") or {}
+        isp, ip = client.get("isp"), client.get("ip")
+        host, city = server.get("sponsor"), server.get("name")
+        url = d.get("share")
+    if "N/A" in (dl, ul):
+        raise ValueError("incomplete speedtest")
+    location = " - ".join(single_line(v) for v in (host, city) if v) or "-"
+    lines = [
+        "🚀 Hasil Speedtest",
+        "",
+        f"⬇️ Download : {dl}",
+        f"⬆️ Upload   : {ul}",
+        f"📡 Ping     : {metric(latency,unit=' ms')} (jitter {metric(jitter,unit=' ms')})",
+        f"📉 Packet loss : {metric(d.get('packetLoss'),unit='%')}",
+        f"🏢 ISP      : {single_line(isp)}",
+        f"🖥️ Server   : {location}",
+        f"🌐 IP publik : {single_line(ip)}",
+    ]
+    if isinstance(url, str) and re.fullmatch(r"https?://(?:www\.)?speedtest\.net/result/[\w./-]+", url):
+        lines.append("🔗 " + url.replace("http://", "https://", 1))
+    return "\n".join(lines)
+
+
 def speed():
-    if shutil.which("speedtest") and not Path(shutil.which("speedtest")).is_symlink():
-        try:
-            d = json.loads(run(["speedtest", "--format=json"], 180))
-            return (
-                "Ookla "
-                + d["isp"]
-                + " • "
-                + d["server"]["name"]
-                + "\n↓ %.2f Mbps ↑ %.2f Mbps • %.1f ms\n%s"
-                % (
-                    d["download"]["bandwidth"] * 8e-6,
-                    d["upload"]["bandwidth"] * 8e-6,
-                    d["ping"]["latency"],
-                    d["result"]["url"],
-                )
-            )
-        except (ValueError, subprocess.SubprocessError):
-            pass
-    if shutil.which("speedtest-cli"):
-        return run(["speedtest-cli", "--secure", "--simple", "--single"], 180)
-    raise RuntimeError("speedtest")
+    native, fallback = shutil.which("speedtest"), shutil.which("speedtest-cli")
+    if OOKLA.is_file():
+        # Only installed after the user explicitly accepts the Ookla terms.
+        cmd = [str(OOKLA), "--accept-license", "--accept-gdpr", "--format=json"]
+    elif native and not (fallback and os.path.realpath(native) == os.path.realpath(fallback)):
+        cmd = [native, "--format=json"]
+    elif fallback:
+        cmd = [fallback, "--secure", "--json", "--single", "--share"]
+    else:
+        raise FileNotFoundError("Speedtest")
+    return speed_result(json.loads(run(cmd, 180)))
 
 
 def neighbors():
@@ -472,19 +511,26 @@ def task(name, arg):
                         (local / ".delivered").touch()
 
 
-def background(name, arg):
+def background(name, arg, message):
     try:
         with lock("heavy", False):
-            tell(name + " diproses…")
+            if name == "speedtest":
+                progress(message, SPEED_START)
+            else:
+                tell(name + " diproses…")
             task(name, arg)
     except BlockingIOError:
         tell("Proses berat lain masih berjalan.")
     except Exception as e:
+        if name == "speedtest":
+            if isinstance(e, subprocess.TimeoutExpired):
+                return tell("⏱️ Speedtest dihentikan karena melebihi 3 menit. Silakan coba lagi.")
+            return tell("❌ Speedtest belum berhasil. Periksa koneksi internet dan coba lagi.")
         tell(name + " gagal: " + type(e).__name__ + ". Periksa konfigurasi dan log.")
 
 
 MENU = """/status • /status detail (swap, CPU, OCR)
-/ipaddress /devices /speedtest /clean [all] /restartservices
+/ipaddress /devices /speedtest
 /denah koordinat radius [--sumber osm|auto|gemini]
 /iklan koordinat atau wilayah [radius meter] • /iklan batal | henti | status
 /excel kasus FP&A • kirim PDF/JPG/PNG untuk OCR
@@ -530,11 +576,6 @@ def handle(con, update):
     if cmd == "ipaddress":
         progress(m, "⏳ Sedang mengambil data IP...")
         return send_block(ip_details())
-    if cmd in ("clean", "cleancache"):
-        return tell(cleanup(arg in ("all", "--all")))
-    if cmd == "restartservices":
-        (HOME / "restart-print").touch()
-        return tell("Permintaan restart Samba dan CUPS dikirim.")
     if cmd == "denah" and not arg:
         return tell(DENAH_BANTUAN)
     if cmd == "iklan":
@@ -548,12 +589,55 @@ def handle(con, update):
         if not arg:
             return tell(MENU)
     if cmd in ("denah", "speedtest", "excel", "iklan"):
-        threading.Thread(target=background, args=(cmd, arg), daemon=True).start()
+        threading.Thread(target=background, args=(cmd, arg, m), daemon=True).start()
     else:
         tell(MENU)
 
 
+def sync_menu():
+    # The old bot registered commands with Telegram, separately from the help text.
+    scopes = [{"type": "default"}, {"type": "chat", "chat_id": int(C["CHAT_ID"])}]
+    if int(C["CHAT_ID"]) > 0:
+        scopes.append({"type": "all_private_chats"})
+    for scope in scopes:
+        for language in ("", "id", "en"):
+            params = {"scope": json.dumps(scope)}
+            if language:
+                params["language_code"] = language
+            try:
+                current = telegram("getMyCommands", **params)
+                if not current and (language or scope["type"] != "default"):
+                    continue
+                commands = [
+                    item
+                    for item in current
+                    if item["command"] not in ("clean", "cleancache", "restartservices")
+                ]
+                if not current:
+                    commands = [
+                        {"command": name, "description": hint}
+                        for name, hint in (
+                            ("status", "Status Armbian"),
+                            ("ipaddress", "Informasi IP"),
+                            ("devices", "Perangkat lokal"),
+                            ("denah", "Diagram lokasi"),
+                            ("iklan", "Iklan jual/sewa"),
+                            ("excel", "Laporan Excel"),
+                        )
+                    ]
+                if not any(item["command"] == "speedtest" for item in commands):
+                    if len(commands) < 100:
+                        commands.append(
+                            {"command": "speedtest", "description": "Tes kecepatan internet"}
+                        )
+                if commands != current:
+                    telegram("setMyCommands", commands=json.dumps(commands), **params)
+            except Exception as exc:
+                print("Menu Telegram", scope["type"], type(exc).__name__, flush=True)
+
+
 def bot():
+    threading.Thread(target=sync_menu, daemon=True).start()
     if C["MONITOR_LAN"] == "yes":
         threading.Thread(target=monitor, daemon=True).start()
     con = db()
@@ -4948,6 +5032,36 @@ deps(){
     apt-get -o Acquire::Retries=3 update
     apt-get --no-remove -y --no-install-recommends install "${packages[@]}"
 }
+setup_speedtest(){
+    # This opt-in is local to AI Native. Leave the system speedtest packages alone.
+    local arch digest tmp reply
+    if [[ -x $A/ookla/speedtest || ! -t 0 ]]; then return 0; fi
+    case $(dpkg --print-architecture) in
+        arm64) arch=aarch64; digest=3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3 ;;
+        armhf) arch=armhf; digest=e45fcdebbd8a185553535533dd032d6b10bc8c64eee4139b1147b9c09835d08d ;;
+        *) return 0 ;;
+    esac
+    echo 'Opsional — Speedtest lengkap Ookla untuk penggunaan pribadi nonkomersial.'
+    echo 'Tes menggunakan kuota internet. Ookla memproses data koneksi termasuk IP dan menyediakan tautan hasil.'
+    echo 'Lisensi https://www.speedtest.net/about/eula'
+    echo 'Ketentuan https://www.speedtest.net/about/terms'
+    echo 'Privasi https://www.speedtest.net/about/privacy'
+    read -rp 'Setuju dengan lisensi, ketentuan dan pemrosesan data Ookla serta aktifkan Speedtest lengkap? [y/T] ' reply || reply=
+    case ${reply,,} in y|ya|yes) ;; *) echo 'Tetap menggunakan Speedtest yang tersedia.'; return 0 ;; esac
+    tmp=$(mktemp -d "$A/speed.XXXXXXXX")
+    if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --retry 1 \
+            "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-$arch.tgz" -o "$tmp/cli.tgz" &&
+        echo "$digest  $tmp/cli.tgz" | sha256sum --check --status &&
+        tar -xOzf "$tmp/cli.tgz" speedtest >"$tmp/speedtest" &&
+        install -d -m755 "$A/ookla" &&
+        install -m755 "$tmp/speedtest" "$A/ookla/speedtest.new" &&
+        mv -f "$A/ookla/speedtest.new" "$A/ookla/speedtest"; then
+        echo 'Speedtest lengkap siap digunakan.'
+    else
+        echo 'Unduhan atau verifikasi Ookla gagal. Tetap menggunakan Speedtest yang tersedia.' >&2
+    fi
+    rm -rf -- "$tmp"
+}
 cloud(){
     [[ $cloud_enable == 1 ]] || return 0
     if ! command -v cloudflared >/dev/null; then
@@ -5017,14 +5131,14 @@ units(){
     if [[ $cloud_enable == 1 ]]; then
         unit tunnel simple "$(command -v cloudflared) --no-autoupdate tunnel run --token-file $E/tunnel"
     fi
-    trigger print restart-print
-    cat >"$U/ai-print.service" <<EOF
-[Service]
-Type=oneshot
-ExecStartPre=/usr/bin/rm -f $D/restart-print
-ExecStart=-/usr/bin/systemctl try-restart smbd.service
-ExecStart=-/usr/bin/systemctl try-restart cups.service
-EOF
+    # Retire the previous Telegram-only trigger without touching Samba or CUPS.
+    if [[ -f $U/ai-print.path ]] && grep -Fxq "PathExists=$D/restart-print" "$U/ai-print.path"; then
+        systemctl disable --now ai-print.path 2>/dev/null || true
+        rm -f -- "$U/ai-print.path"
+        if [[ -f $U/ai-print.service ]] && grep -Fxq "ExecStartPre=/usr/bin/rm -f $D/restart-print" "$U/ai-print.service"; then
+            rm -f -- "$U/ai-print.service"
+        fi
+    fi
     cat >"$U/ai-tune.service" <<EOF
 [Unit]
 After=armbian-zram-config.service
@@ -5035,7 +5149,7 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
-    chmod 644 "$U"/ai-{drive,bot,worker,property,maintenance,print,tune}.service "$U"/ai-{drive,maintenance}.timer "$U"/ai-{worker,print}.path
+    chmod 644 "$U"/ai-{drive,bot,worker,property,maintenance,tune}.service "$U"/ai-{drive,maintenance}.timer "$U/ai-worker.path"
     if [[ -n $hour ]]; then chmod 644 "$U/ai-property.timer"; fi
     if [[ $cloud_enable == 1 ]]; then chmod 644 "$U/ai-tunnel.service"; fi
     systemctl daemon-reload
@@ -5090,7 +5204,7 @@ EOF
     fi
     units
     if [[ -n $share ]]; then systemctl enable --now mnt-ainative.automount; fi
-    local active=(ai-drive.timer ai-worker.path ai-maintenance.timer ai-print.path)
+    local active=(ai-drive.timer ai-worker.path ai-maintenance.timer)
     if [[ ${options[0]}${options[1]} == 11 ]]; then
         if systemctl is-active --quiet armbianbot.service; then
             echo "Bot lama aktif. Hentikan armbianbot.service sebelum menjalankan ai restart." >&2
@@ -5147,6 +5261,7 @@ install_native(){
     chmod 644 "$new"/*.py
     install -m755 "$SELF" "$new/AI-Native.sh"
     verify "$new"
+    setup_speedtest
     old=$(readlink -f "$L" || true)
     if [[ -f $L/apps.py ]]; then
         "$P" -B "$new/core.py" --check "$E/config.json"
@@ -5801,6 +5916,145 @@ class Tests(unittest.TestCase):
 
     def bot_message(self, text):
         return {"message": {"chat": {"id": 3}, "from": {"id": 3}, "text": text, "message_id": 44}}
+
+    def test_speedtest_telegram(self):
+        data = dict(
+            download={"bandwidth": 6242500},
+            upload={"bandwidth": 6332500},
+            ping={"latency": 2.5, "jitter": 0},
+            packetLoss=0,
+            isp="Contoh ISP",
+            server={"name": "Contoh Server", "location": "Depok"},
+            interface={"externalIp": "192.0.2.1"},
+            result={"url": "https://www.speedtest.net/result/c/abc-123"},
+        )
+
+        def immediate(target, args, daemon):
+            return Mock(start=lambda: target(*args))
+
+        binary = root / "mock-ookla"
+        binary.touch()
+        events = []
+        with (
+            patch.object(apps, "OOKLA", binary),
+            patch.object(apps.threading, "Thread", immediate),
+            patch.object(apps, "telegram", side_effect=lambda *a, **kw: events.append(kw)),
+            patch.object(apps, "tell", side_effect=events.append),
+            patch.object(apps, "run", return_value=json.dumps(data)) as run,
+        ):
+            for cmd in ("/speedtest", "/run speedtest", "/run sudo speedtest", "/speedtest@mybot"):
+                events.clear()
+                apps.handle(self.con, self.bot_message(cmd))
+                self.assertEqual(len(events), 2)
+                self.assertEqual(
+                    events[0]["text"],
+                    "🚀 Speedtest berjalan, biasanya 30–60 detik. Hasil dikirim otomatis ke sini.",
+                )
+                self.assertEqual(json.loads(events[0]["reply_parameters"])["message_id"], 44)
+                self.assertEqual(
+                    events[1],
+                    "\n".join(
+                        [
+                            "🚀 Hasil Speedtest",
+                            "",
+                            "⬇️ Download : 49.94 Mbps",
+                            "⬆️ Upload   : 50.66 Mbps",
+                            "📡 Ping     : 2.5 ms (jitter 0.0 ms)",
+                            "📉 Packet loss : 0.0%",
+                            "🏢 ISP      : Contoh ISP",
+                            "🖥️ Server   : Contoh Server - Depok",
+                            "🌐 IP publik : 192.0.2.1",
+                            "🔗 https://www.speedtest.net/result/c/abc-123",
+                        ]
+                    ),
+                )
+            self.assertEqual(run.call_count, 4)
+            self.assertEqual(run.call_args.args[1], 180)
+            events.clear()
+            run.side_effect = apps.subprocess.TimeoutExpired("speedtest", 180)
+            apps.handle(self.con, self.bot_message("/speedtest"))
+            self.assertIn("3 menit", events[-1])
+            with core.lock("heavy"):
+                apps.handle(self.con, self.bot_message("/speedtest"))
+                self.assertIn("masih berjalan", events[-1])
+            self.assertEqual(run.call_count, 5)
+
+    def test_speedtest_fallback(self):
+        data = dict(
+            download=49940000,
+            upload=50660000,
+            ping=4.44,
+            client={"isp": "ISP", "ip": "192.0.2.1"},
+            server={"sponsor": "Provider", "name": "Depok"},
+            share="http://www.speedtest.net/result/123.png",
+        )
+        with (
+            patch.object(apps, "OOKLA", root / "not-installed"),
+            patch.object(apps.shutil, "which", return_value="/fake/speedtest-cli"),
+            patch.object(apps, "run", return_value=json.dumps(data)) as run,
+        ):
+            result = apps.speed()
+            self.assertIn("--json", run.call_args.args[0])
+            self.assertNotIn("--accept-license", run.call_args.args[0])
+            for item in (
+                "49.94 Mbps",
+                "50.66 Mbps",
+                "4.4 ms (jitter N/A)",
+                "Packet loss : N/A",
+                "Provider - Depok",
+                "192.0.2.1",
+                "https://www.speedtest.net/result/123.png",
+            ):
+                self.assertIn(item, result)
+
+    def test_removed_telegram_commands(self):
+        with (
+            patch.object(apps, "cleanup") as cleanup,
+            patch.object(apps, "tell") as tell,
+            patch.object(Path, "touch") as touch,
+        ):
+            for cmd in (
+                "/clean",
+                "/clean all",
+                "/cleancache",
+                "/restartservices",
+                "/run sudo clean",
+                "/run restartservices",
+            ):
+                apps.handle(self.con, self.bot_message(cmd))
+                tell.assert_called_with(apps.MENU)
+                self.assertNotIn("/clean", apps.MENU)
+                self.assertNotIn("/restartservices", apps.MENU)
+            touch.assert_not_called()
+            cleanup.assert_not_called()
+
+    def test_menu_cleanup(self):
+        def items(*commands):
+            return [{"command": c, "description": "Original " + c} for c in commands]
+
+        menus = {
+            ("default", ""): items("status", "clean", "restartservices", "denah", "speedtest"),
+            ("chat", "id"): items("ipaddress", "clean", "cleancache"),
+            ("all_private_chats", "en"): items("speedtest", "iklan", "restartservices"),
+        }
+        changes = []
+
+        def fake(method, **kw):
+            key = (json.loads(kw["scope"])["type"], kw.get("language_code", ""))
+            if method == "getMyCommands":
+                return menus.get(key, [])
+            self.assertEqual(method, "setMyCommands")
+            menus[key] = json.loads(kw["commands"])
+            changes.append(key)
+            return True
+
+        with patch.object(apps, "telegram", side_effect=fake):
+            apps.sync_menu()
+            apps.sync_menu()
+            self.assertEqual(len(changes), 3)
+            self.assertEqual(menus["default", ""], items("status", "denah", "speedtest"))
+            self.assertEqual(menus["all_private_chats", "en"], items("speedtest", "iklan"))
+            self.assertEqual([i["command"] for i in menus["chat", "id"]], ["ipaddress", "speedtest"])
 
     def test_telegram_status_format(self):
         with (
