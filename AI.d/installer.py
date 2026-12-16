@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 # ALL-AI uses isolated Python (-I). Only import helpers from this checkout.
 sys.path.insert(0, str(HERE))
 import credentials
+import refresh
 
 sys.path.pop(0)
 
@@ -729,8 +730,13 @@ def modules(plan, args, names, busy):
             f"location /roms/ {{ alias {rom}/; }}",
         )
     if "telegram" in names:
+        monitor = Path("/usr/local/share/all-ai/monitor.py")
+        # Only migrate the exact unmodified companion from the previous release.
         plan.add(
-            "/usr/local/share/all-ai/monitor.py", (HERE / "monitor.py").read_bytes()
+            monitor,
+            (HERE / "monitor.py").read_bytes(),
+            replace=digest(current(monitor))
+            == "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
         )
         unit(
             plan,
@@ -1002,6 +1008,29 @@ def health(names):
     need(not failed, "Gagal: " + ", ".join(failed))
 
 
+def setup_refresh():
+    config = refresh.CONFIG
+    trusted(config.parent)
+    refresh.config(HERE / "refresh.conf")
+    plan = Plan()
+    if not config.exists():
+        config.parent.mkdir(mode=0o700, exist_ok=True)
+        need(
+            stat.S_IMODE(config.parent.stat().st_mode) == 0o700,
+            "Periksa izin /etc/all-ai",
+        )
+        plan.add(config, (HERE / "refresh.conf").read_bytes(), 0o600)
+    plan.add("/usr/local/share/all-ai/refresh.py", (HERE / "refresh.py").read_bytes())
+    units = ["ai-refresh.service", "ai-refresh.timer"]
+    for name in units:
+        plan.add(SYSTEM + name, (HERE / name).read_bytes())
+    plan.checks.append(
+        ["systemd-analyze", "verify", *[SYSTEM + name for name in units]]
+    )
+    plan.commit()
+    print("REFRESH siap. Uji --dry-run refresh sebelum mengaktifkan ai-refresh.timer.")
+
+
 def main():
     cli = argparse.ArgumentParser()
     group = cli.add_mutually_exclusive_group()
@@ -1096,6 +1125,17 @@ def main():
         if args.apply:
             plan.commit()
         return
+    if "refresh" in names:
+        need(names == {"refresh"}, "Jalankan refresh terpisah")
+        if args.prepare:
+            setup_refresh()
+        else:
+            settings = refresh.config(HERE / "refresh.conf")
+            notes, alerts = refresh.inspect(settings, args.dry_run)
+            print(*notes, sep="\n")
+            for item in alerts:
+                print("Peringatan:", item)
+        return
     busy = listeners()
     if args.jetdirect:
         need("printer" in names, "--jetdirect perlu printer")
@@ -1117,28 +1157,6 @@ def main():
         need(not missing, "Jalankan --prepare lebih dulu: " + ", ".join(missing))
     if "shinobi" in names:
         shinobi(args.apply)
-        return
-    if "refresh" in names:
-        cache = "/var/cache/apt/archives"
-        need(
-            Path(cache).resolve() == Path(cache)
-            and capture("findmnt", "-no", "TARGET", "-T", cache) == "/",
-            "Cache eksternal",
-        )
-        need(
-            not any(
-                m.startswith(cache + "/")
-                for m in capture("findmnt", "-nro", "TARGET").splitlines()
-            ),
-            "Mount di dalam cache",
-        )
-        run(
-            "apt-get",
-            *(["-s"] if args.dry_run else []),
-            "-o",
-            "Dir::Cache::archives=" + cache,
-            "autoclean",
-        )
         return
     plan = Plan()
     if (credentials.ROOT / credentials.PROFILE).is_file() and names & {

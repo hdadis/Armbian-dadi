@@ -14,7 +14,7 @@ Basis 3d1a37bd3a90d7518e0e8a7e648da30fbbb9fb9c. Lingkup tinjauan manual adalah r
 | Telegram | Telegram eksternal berisi kredensial di kode, pembersihan, handler shell dan operasi istimewa. Unit lama berjalan sebagai root. | Rotasi kredensial di penerbit sangat disarankan. Pendamping baru hanya /start dan /status, pustaka standar, ID pengirim dan chat privat, systemd LoadCredential. Tidak menambal bot lama atau memindahkan fitur Denah, jaringan atau administrasi ke bot baru. Risiko lama tetap ada jika bot lama dijalankan. |
 | Cloudflared, Speedtest, TailScale | Binary latest, skrip jaringan dan rute tetap. | Sumber APT signed-by per vendor dan pin hash kunci, paket ARM64, validasi versi, drop-in cloudflared. Tidak melakukan login atau mengubah forwarding dan rute yang sedang aktif. |
 | Downloader | Aria2 RPC semua interface, SSHFS dan alamat remote spesifik, unduhan latest. | RPC loopback dengan rahasia lokal, unit non-root, AriaNg AllInOne dengan hash. CLI memeriksa device, transport dan ruang sebelum Aria2 atau yt-dlp. Mount jaringan yang sudah tersedia didukung. Tidak membuat SSHFS otomatis. Guard hanya berlaku di jalur baru. Folder tujuan harus tepercaya, tanpa symlink yang mengarah ke eMMC. |
-| Shinobi, REFRESH | Installer bertahap, cleanup luas termasuk cache pengguna, cron dan restart DNS. | Installer resmi ALL saja dengan hash tahap pertama, pemeriksaan DB dan penanda instalasi. Refresh terbatas pada apt autoclean. Jadwal lama tetap harus ditinjau terpisah. |
+| Shinobi, REFRESH | Installer bertahap, cleanup luas termasuk cache pengguna, cron dan restart DNS. | Installer resmi ALL saja dengan hash tahap pertama, pemeriksaan DB dan penanda instalasi. REFRESH memantau unit yang terdeteksi dan membatasi pembersihan pada autoclean bersyarat. Jadwal lama tetap harus ditinjau terpisah. |
 
 ### Pemeriksaan eksternal
 
@@ -46,6 +46,7 @@ for f in ALL-AI AI.d/moc432 AI.d/download; do bash -n "$f" || exit 1; done
 shellcheck ALL-AI AI.d/moc432 AI.d/download
 /usr/bin/python3 -B AI.d/test.py
 /usr/bin/python3 -B AI.d/test_credentials.py
+/usr/bin/python3 -B AI.d/test_refresh.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
@@ -66,3 +67,11 @@ Menu `--credentials` dan `--credentials --dry-run` menggunakan transaksi file ya
 Sembilan tes di test_credentials.py lulus di direktori sementara. Cakupan meliputi rotasi Telegram, rollback, pembatalan, simulasi, format input, izin, symlink, rahasia Aria2, profil, pemanggilan alat resmi, penolakan tunnel ganda dan penggantian hash bcrypt AdGuard. Uji pseudo-terminal terpisah dengan data sementara memeriksa input tersembunyi dan penyimpanan dua file Telegram tanpa kebocoran nilai ke keluaran terminal. Pemeriksaan systemd, hak root, proses vendor dan validasi binary AdGuard pada tes ini disimulasikan.
 
 Belum ada autentikasi sungguhan, pemakaian token produksi atau pengujian pada perangkat. Uji manual masih diperlukan untuk restart dan rollback unit, koneksi tunnel, RPC, login dari klien, izin pada filesystem target dan pemulihan DNS.
+
+## REFRESH adaptif
+
+13 tes tambahan lulus, mencakup pembacaan konfigurasi, status unit, jadwal lama, pengecualian mount, ambang ruang, indeks paket, simulasi APT, batas pemulihan, DNS, laporan bot, interval dan alur CLI. Reproduksi dengan perintah di atas. Pada uji terpisah, APT sungguhan memakai metadata Bookworm ARM64 dan folder cache sementara dengan kondisi ruang serta mount disimulasikan. Dry-run mempertahankan paket uji 2 MiB, autoclean menghapus paket uji usang saja, dan pemanggilan ulang tidak merencanakan penghapusan. Berkas kontrol tetap utuh.
+
+systemd-analyze --user --man=no verify menerima ai-refresh.service dan ai-refresh.timer dalam lingkungan uji. Unit sistem belum dijalankan di perangkat. Belum diukur CPU, RAM, penulisan eMMC atau interval aktual. Uji ulang pada Armbian dengan cron lama, storage lepas, logrotate distro, APT aktif, reboot, layanan gagal dan penerimaan Telegram. Cek backend Tailscale tidak membuktikan akses dari klien. Status unit cloudflared dan PM2 tidak membuktikan koneksi tunnel atau keberhasilan rekaman.
+
+REFRESH tidak menelusuri ROM, direktori unduhan atau rekaman dan tidak menghapusnya. Deteksi mount downloader hanya berdasarkan titik mount, tanpa uji tulis. Tidak ada penghapusan log, vacuum journal, optimasi swap, pembersihan cache aplikasi, reset DNS, restart rutin atau kebijakan retensi baru untuk data pengguna.

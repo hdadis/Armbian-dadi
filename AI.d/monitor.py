@@ -19,6 +19,18 @@ def authorized(message, owner):
     )
 
 
+def refresh_alerts(path=Path("/run/all-ai-refresh.json")):
+    try:
+        if path.is_symlink() or path.stat().st_uid != 0:
+            return ()
+        status = json.loads(path.read_text())
+        if status["notify"] and isinstance(status["alerts"], list):
+            return tuple(status["alerts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return ()
+
+
 def main():
     creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
     token = (creds / "token").read_text().strip()
@@ -34,7 +46,15 @@ def main():
             return json.load(result)["result"]
 
     offset = 0
+    previous = ()
+    next_check = 0
     while True:
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic() + 300
+            alerts = refresh_alerts()
+            if alerts and alerts != previous:
+                api("sendMessage", chat_id=owner, text="REFRESH\n" + "\n".join(alerts))
+            previous = alerts
         for update in api(
             "getUpdates", timeout=30, offset=offset, allowed_updates='["message"]'
         ):

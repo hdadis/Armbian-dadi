@@ -18,7 +18,7 @@ sudo bash ALL-AI --apply moc
 moc432
 ```
 
-`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Ambang 2 GiB hanya batas minimum. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
+`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Ambang 2 GiB hanya batas minimum. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
 
 ## Konfigurasi dan aktivasi
 
@@ -34,7 +34,7 @@ Gunakan argumen di kolom pertama setelah `--dry-run` dan `--apply`. Untuk `--pre
 | `nes` | ROM dan BIOS milik pengguna di /mnt/External/Dokumen/Software/GAMES/STB. Port 8085. Loader dan core EmulatorJS masih membutuhkan akses CDN. |
 | `ariang --archive FILE.zip --sha256 HASH` | Pakai arsip AllInOne resmi mayswind/AriaNg dengan index.html di root. UI lokal 6880. |
 | `telegram`, `downloader --user USER` | Siapkan kredensial dan penyimpanan seperti di bawah. |
-| `refresh` | Jalankan sendiri. Periksa simulasi sebelum membersihkan hanya cache .deb usang di filesystem root. Tidak membuat cron, tidak menyentuh folder pengguna, Docker, statistik DNS atau database. |
+| `refresh` | Jalankan terpisah. Lihat [REFRESH adaptif](#refresh-adaptif) untuk pemasangan, jadwal dan ambang pembersihan. |
 
 Nginx dan NES memakai loopback secara default. Tambahkan `--bind IP_LAN` hanya bila akses LAN diperlukan. Pastikan nginx.conf menyertakan conf.d/*.conf, lalu `sudo nginx -t && sudo systemctl reload nginx` saat siap. Jangan membuka AriaNg ke internet. Port yang dipakai konfigurasi lama tidak diambil alih.
 
@@ -45,6 +45,41 @@ Pasang dan terapkan `unbound` lebih dahulu. Paket baru memerlukan port default 5
 Untuk AdGuard Home baru gunakan `adguard --archive AdGuardHome_linux_arm64.tar.gz --sha256 HASH` dengan arsip rilis resmi AdguardTeam/AdGuardHome. Cocokkan semua hash arsip dengan sumber rilis tepercaya secara independen. Setelah instalasi binary, jalankan `sudo /opt/AdGuardHome/AdGuardHome -s install` dan wizard lokal pada jaringan terlindungi. Batasi UI, tentukan sandi unik, pilih interface DNS LAN. Pastikan tidak ada DHCP lain sebelum mengaktifkan DHCP. Pertahankan subnet, gateway, lease dan reservasi yang sudah ada. Tidak ada proses pengambilalihan DHCP otomatis.
 
 Untuk YAML yang sudah ada, pastikan cadangan DNS tersedia. Hentikan AdGuardHome sementara, jalankan dry-run dan apply `adguard`, lalu aktifkan kembali dan uji dari klien. Tambahkan `--blocklists` hanya bila ingin menambah 19 sumber asli dan belum memakai daftar gabungan. Periksa konsumsi RAM, jadwal pembaruan, pengecualian dan false positive. Upstream lama menjadi fallback sehingga permintaan dapat keluar lewat penyedia lama bila Unbound gagal. Split DNS dan upstream berbasis file memerlukan tinjauan manual.
+
+## REFRESH adaptif
+
+Jalankan dari checkout yang sudah ditinjau pada Armbian 24 ARM64. Untuk REFRESH, `--prepare` memasang skrip, konfigurasi dan unit lokal tanpa mengaktifkan timer. Instalasi berulang mempertahankan refresh.conf. Tidak ada cron baru.
+
+```bash
+sudo bash ALL-AI --prepare refresh
+sudo nano /etc/all-ai/refresh.conf
+sudo bash ALL-AI --dry-run refresh
+```
+
+Periksa daftar unit, ruang root, RAM dan peringatan jadwal lain. Untuk satu kali pemeliharaan gunakan `sudo bash ALL-AI --apply refresh`. Mode manual memakai kode dari checkout dan konfigurasi terpasang atau default bila belum dipasang. Mode otomatis memakai salinan terpasang di /usr/local/share/all-ai/refresh.py.
+
+Jika hasil simulasi sesuai dan tidak ada jadwal lain, aktifkan otomatisasi opsional.
+
+```bash
+sudo systemctl enable --now ai-refresh.timer
+systemctl list-timers ai-refresh.timer
+sudo journalctl -u ai-refresh.service -n 20 --no-pager
+```
+
+Timer memeriksa jadwal per jam, dimulai sekitar 15–25 menit setelah boot atau segera jika tenggat sudah lewat saat timer diaktifkan. Pemeriksaan lengkap berikutnya mengikuti interval di konfigurasi dengan toleransi timer. Status terakhir disimpan di RAM pada /run/all-ai-refresh.json. Jadwal direset saat reboot. Perubahan konfigurasi dibaca saat pemicu berikutnya. Tidak perlu restart aplikasi.
+
+| Pengaturan bawaan | Efek |
+|---|---|
+| `interval_hours=6` | 1–168 jam. Jika installer sedang bekerja, lewati pemicu. |
+| `min_free_mib=2048`, `min_cache_mib=128`, `autoclean=yes` | Di bawah 2 GiB bebas **dan** cache .deb minimal 128 MiB, simulasikan APT lebih dahulu. Jalankan autoclean hanya bila ada paket usang. Lewati jika ada mount lain, symlink, indeks paket hilang atau pembersihan berkala APT terdeteksi. |
+| `min_ram_mib=96`, `nginx_log_mib=64` | Peringatan saat RAM tersedia rendah atau log standar Nginx lokal besar. Rotasi log tetap ditangani logrotate. Tidak mengosongkan RAM atau memotong log. |
+| `dns_check=yes` | Uji DNS lokal hanya bila layanan aktif dan port loopback tersedia. Memakai dig ke example.org, termasuk pada dry-run. Cek status backend Tailscale bila aktif. |
+| `recover=` | Kosong berarti tidak ada start oleh REFRESH. Opsional misalnya `recover=nginx,ai-monitor`. Hanya menerima nginx, ai-monitor, ai-cloudflared, unbound dan AdGuardHome. Satu percobaan start per siklus untuk unit enabled berstatus failed. Layanan aktif atau inactive tidak di-restart, termasuk ketika tes DNS gagal. |
+| `telegram=no` | Ubah menjadi yes untuk pemberitahuan perubahan peringatan otomatis ke pemilik lewat ai-monitor. Bot memeriksa laporan lokal tiap lima menit. Untuk bot ALL-AI versi lama, jalankan kembali `sudo bash ALL-AI --apply telegram` lalu restart ai-monitor sekali saat siap. Bot asli tetap terpisah. |
+
+Jika ditemukan pola cleanup.sh atau clean-stb pada cron root/sistem atau timer lama yang dikenal, mode manual dan otomatis hanya memantau. Cron asli tetap berjalan dengan perilaku lamanya. Periksa `sudo crontab -l` dan `systemctl list-timers --all`. Jadwal yang memakai nama kustom atau bot pihak ketiga tidak selalu terdeteksi. REFRESH tidak menghapus, mematikan atau menulis ulang tugas lama.
+
+Hentikan otomatisasi dengan `sudo systemctl disable --now ai-refresh.timer`. Tunggu jika suatu siklus masih berjalan. Untuk mengembalikan file gunakan ID transaksi prepare sesuai panduan rollback. File cache usang yang sudah dibersihkan tidak dipulihkan oleh rollback. Jika refresh.conf diedit setelah instalasi, rollback akan menolak perubahan tersebut hingga ditinjau manual.
 
 ## Pusat kredensial
 
