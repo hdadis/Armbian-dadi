@@ -13,7 +13,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-ORDER = "base drive unbound adguard samba moc printer nginx nes downloader ariang speedtest cloudflared tailscale refresh telegram shinobi".split()
+ORDER = "base drive unbound adguard samba moc printer nginx nes downloader ariang speedtest cloudflared shinobi tailscale refresh telegram".split()
 GROUPS = {"nginx", "ariang", "nes"}
 ARCHIVES = {
     "adguard": (
@@ -586,7 +586,7 @@ def install(app, options):
             plan = app.Plan()
             app.sources(plan, {name}, True)
             plan.commit()
-    # Check combined dependencies before installing the first application.
+    # Include Tailscale in the capacity calculation only (apt-get -s).
     app.preflight(set(names), bool(options.sshfs))
     cfg = app.credentials.profile(app)
     user = options.user or cfg.get("user")
@@ -613,6 +613,17 @@ def install(app, options):
         for name in names:
             print("\n==", name, "==", flush=True)
             try:
+                # Package scripts can start tailscaled before stage_tailscale runs.
+                if (
+                    name == "tailscale"
+                    and "shinobi" in names
+                    and results.get("shinobi") != "selesai"
+                    and not app.credentials.yes(
+                        "Shinobi belum selesai. Tetap lanjutkan tahap Tailscale? "
+                        "APT dapat memulai layanan dan memengaruhi percobaan ulang Shinobi."
+                    )
+                ):
+                    raise Pending("menunggu Shinobi atau persetujuan khusus Tailscale")
                 if (
                     name == "cloudflared"
                     and Path("/usr/local/bin/cloudflared").exists()

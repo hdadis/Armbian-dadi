@@ -63,6 +63,16 @@ Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan p
 * Urutan hasil mencantumkan modul selesai, ditunda, atau gagal. Modul yang independen dapat berlanjut. Jika ada tahap yang ditunda atau gagal, perintah keluar dengan status gagal. Perbaiki prasyarat lalu ulangi tahap itu dengan `--install NAMA`. Selesai berarti langkah installer selesai, bukan verifikasi perangkat atau login klien.
 * Ketika berkas konfigurasi sudah identik, penulisan dilewati. Layanan yang sedang aktif hanya dimuat ulang bila diperlukan. Aktivasi mengubah status systemd. Simpan ID transaksi dan status layanan lama. Rollback berkas berlaku per tahap, bukan transaksi atomik untuk semua paket dan layanan.
 
+### Urutan Shinobi dan Tailscale
+
+Enam tahap terakhir profil lengkap berjalan dalam urutan **Speedtest → Cloudflared → Shinobi → Tailscale → REFRESH → Telegram**. Pemilik HG680P pernah mengalami kegagalan installer resmi Shinobi saat Tailscale sudah terpasang. Bila kedua modul dipilih, urutan di atas berlaku sekalipun nama modul ditulis terbalik.
+
+Sumber dan indeks APT vendor dapat disiapkan lebih awal agar simulasi `apt-get -s` dapat menghitung anggaran profil lengkap. Paket Tailscale baru boleh dipasang dan layanannya diaktifkan pada tahap Tailscale. Persetujuan awal profil tidak mengizinkan melewati Shinobi.
+
+* Bila tahap Shinobi selesai, installer lanjut ke Tailscale.
+* Bila paket, installer resmi atau pengaman rekaman Shinobi gagal atau ditunda, installer meminta konfirmasi khusus sebelum menjalankan APT untuk Tailscale. Tekan Enter untuk menunda Tailscale. Hanya jawaban `y` atau `Y` yang mengizinkan lanjut. REFRESH dan Telegram yang dipilih tetap diproses. Status Shinobi tetap tercantum dan hasil keseluruhan tetap gagal hingga tahap yang tertunda atau gagal ditangani.
+* Untuk mencoba kembali kedua modul gunakan `sudo bash ALL-AI --install shinobi tailscale`. Periksa dahulu jika percobaan sebelumnya meninggalkan instalasi Shinobi parsial. Mode `--prepare` menolak kedua modul dalam satu perintah. Pilihan Tailscale saja tetap tersedia. ALL-AI tidak mencopot atau menghentikan Tailscale yang sudah aktif sebelum instalasi.
+
 ### Pilihan per komponen
 
 | Komponen | Perilaku instalasi terpandu |
@@ -73,12 +83,12 @@ Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan p
 | MOCP | Jika PulseAudio tersedia, pertahankan. Bila tidak ada penyedia Pulse, sertakan PipeWire-Pulse dan WirePlumber. Buka sesi pengguna baru, pilih sink tanpa filter pitch, hentikan pemutar lama saat aman dan jalankan `mocp` atau `moc432`. Wrapper lokal hanya dibuat jika nama kosong. `/usr/bin/mocp` tetap tersedia. |
 | Printer | CUPS dan Avahi diaktifkan. Hak lpadmin serta JetDirect memerlukan pilihan. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
 | Nginx dan NES | Situs pertama mendapat halaman awal bila /var/www/website belum ada. Jika memakai webroot lama, periksa akses www-data. Untuk NES sediakan ROM dan BIOS sendiri. Daftar 58 permainan tidak menyertakan file game. |
-| Telegram dan REFRESH | Satu proses polling dan satu sumber logika pemeliharaan. Lihat menu dan prosedur migrasi di bawah. Timer tetap opt-in. |
-| Cloudflared | Gunakan satu konektor. Instalasi manual atau tunnel vendor yang telah ada tidak digandakan. |
 | Downloader | Aria2 RPC lokal menyimpan sesi privat di /var/lib/ai-aria2. AriaNg AllInOne 1.3.15 memakai hash rilis tetap. Perintah yt, ytmp3, ytm4a dan ytlog dipasang jika nama tersedia. Log tugas latar belakang ada di disk tujuan. |
 | Speedtest | Gunakan paket vendor, lalu pilih sendiri apakah ingin menjalankan pengukuran dan membaca lisensi. |
+| Cloudflared | Gunakan satu konektor. Instalasi manual atau tunnel vendor yang telah ada tidak digandakan. |
+| Shinobi | Dijalankan sebelum Tailscale secara interaktif dengan launcher resmi tanpa perubahan. Hindari mode touchless. Aktivasi pada mesin yang sudah mempunyai DB atau konflik port dibatasi. |
 | Tailscale | Node baru dapat mengaktifkan SSH dan mengiklankan subnet lokal dengan konfirmasi forwarding. Node yang sudah online dipertahankan. Setujui rute dan kebijakan akses di konsol admin. |
-| Shinobi | Tetap terakhir dan interaktif dengan launcher resmi tanpa perubahan. Hindari mode touchless. Aktivasi pada mesin yang sudah mempunyai DB atau konflik port dibatasi. |
+| REFRESH dan Telegram | Satu proses polling dan satu sumber logika pemeliharaan. Lihat menu dan prosedur migrasi di bawah. Timer tetap opt-in. |
 
 Bila IDM berada di server lain, contoh `sudo bash ALL-AI --install downloader --user USER --sshfs pengguna@server:/data/IDM`. Gunakan akun server non-root dengan autentikasi SSH noninteraktif yang sudah disiapkan administrator dan host key yang sudah diverifikasi. Jangan kirim password di argumen. Tujuan harus kosong dan tidak memiliki entri mount lain. Tidak ada key yang dibuat atau disalin otomatis. SSHFS ini khusus IDM. Samba dan NES masih memerlukan media di /mnt/External.
 
@@ -249,11 +259,9 @@ Jika unit terkait aktif, wizard menawarkan restart hanya pada unit tersebut. Tun
 Untuk sumber APT yang belum tersedia, pilih nama vendor yang diperlukan. Jika sudah dikonfigurasi, lewati dua baris pertama. Sistem memeriksa kunci berdasarkan SHA-256 sebelum menulis sumber per vendor. Bila kunci berubah, verifikasi penerbit sebelum memperbarui kode.
 
 ```bash
-sudo bash ALL-AI --dry-run --sources cloudflared tailscale speedtest
-sudo bash ALL-AI --apply --sources cloudflared tailscale speedtest
-sudo bash ALL-AI --dry-run cloudflared tailscale speedtest
-sudo bash ALL-AI --prepare cloudflared tailscale speedtest
-sudo bash ALL-AI --apply cloudflared tailscale speedtest
+sudo bash ALL-AI --dry-run --sources speedtest cloudflared tailscale
+sudo bash ALL-AI --apply --sources speedtest cloudflared tailscale
+sudo bash ALL-AI --install speedtest cloudflared shinobi tailscale
 ```
 
 * Cloudflared memakai paket ARM64 dan drop-in pemulihan. Registrasi tunnel baru dilakukan lewat prosedur Cloudflare lokal. Unit dan kredensial tunnel lama dipertahankan. Jika sudah memakai binary manual, jangan memasang salinan kedua. Periksa `systemctl is-active cloudflared` dan koneksi eksternal.

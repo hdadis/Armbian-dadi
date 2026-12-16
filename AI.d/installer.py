@@ -990,6 +990,10 @@ def preflight(names, sshfs):
 
 
 def apt(names, apply, busy, sshfs=False, budget_only=False):
+    need(
+        not apply or not {"shinobi", "tailscale"} <= names,
+        "Pisahkan persiapan Tailscale. Gunakan --install shinobi tailscale untuk urutan terpandu.",
+    )
     wanted = packages(names)
     if sshfs:
         wanted.extend(["sshfs", "openssh-client"])
@@ -1034,6 +1038,11 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
         not re.search(r"(?m)^(Remv |Inst \S+ \[)", report),
         "APT akan mengubah paket lama",
     )
+    if apply and "tailscale" not in names:
+        need(
+            not re.search(r"(?m)^(?:Inst|Conf) tailscale(?::\S+)?(?:\s|$)", report),
+            "APT akan memasang atau mengonfigurasi Tailscale di luar tahapnya.",
+        )
     capacity.packages(report, capture, names, apply or budget_only)
     if apply:
         run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)

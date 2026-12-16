@@ -280,6 +280,137 @@ class Guided(unittest.TestCase):
         self.assertIn(Path("/etc/all-ai/refresh.conf"), plan.files)
 
 
+class ShinobiOrder(unittest.TestCase):
+    def guided(self, outcome, answer="", modules=None):
+        events = []
+        fake = Mock()
+        fake.version.return_value = "24.2.0-trunk"
+        fake.capture.return_value = "arm64"
+        fake.VENDORS = app.VENDORS
+        fake.packages = app.packages
+        fake.credentials.profile.return_value = {}
+        fake.need = app.need
+        fake.credentials.yes = app.credentials.yes
+
+        def ask(prompt):
+            if "Tetap lanjutkan tahap Tailscale" in prompt:
+                events.append("consent")
+                return answer
+            return "y"
+
+        def packages(names, apply, *args, **kwargs):
+            if apply:
+                events.extend("apt:" + name for name in sorted(names))
+                if "shinobi" in names and outcome == "apt":
+                    raise ValueError("APT Shinobi gagal")
+
+        def stage(app, args, name, folder):
+            events.append("stage:" + name)
+            if name == "shinobi":
+                if outcome == "failed":
+                    raise subprocess.CalledProcessError(1, ["sh", "official.sh"])
+                if outcome == "pending":
+                    raise d.Pending("installer resmi ditunda")
+
+        fake.apt.side_effect = packages
+        with patch.object(
+            d.os, "uname", return_value=argparse.Namespace(machine="aarch64")
+        ), patch.object(Path, "is_dir", return_value=True), patch.object(
+            d.sys.stdin, "isatty", return_value=True
+        ), patch.object(
+            d, "stage", side_effect=stage
+        ), patch.object(
+            d, "ensure"
+        ), patch(
+            "builtins.input", side_effect=ask
+        ):
+            if outcome == "ok":
+                d.install(fake, options(modules=modules or []))
+            else:
+                with self.assertRaisesRegex(ValueError, "Tahap tertunda/gagal"):
+                    d.install(fake, options(modules=modules or []))
+        return events
+
+    def test_full_profile_exact_order(self):
+        tail = [
+            "speedtest",
+            "cloudflared",
+            "shinobi",
+            "tailscale",
+            "refresh",
+            "telegram",
+        ]
+        events = self.guided("ok")
+        self.assertEqual(
+            events[-12:], [step + name for name in tail for step in ("apt:", "stage:")]
+        )
+        self.assertEqual(events.count("apt:tailscale"), 1)
+        self.assertNotIn("consent", events)
+        self.assertEqual(d.select(list(reversed(tail))), tail)
+
+    def test_default_refuses_after_failure_or_deferral(self):
+        for outcome in ("failed", "pending", "apt"):
+            with self.subTest(outcome=outcome):
+                events = self.guided(outcome)
+                self.assertEqual(events.count("consent"), 1)
+                self.assertNotIn("apt:tailscale", events)
+                self.assertNotIn("stage:tailscale", events)
+                self.assertEqual(
+                    events[-4:],
+                    ["apt:refresh", "stage:refresh", "apt:telegram", "stage:telegram"],
+                )
+
+    def test_specific_consent_before_apt_does_not_clear_failure(self):
+        for outcome in ("failed", "pending"):
+            with self.subTest(outcome=outcome):
+                events = self.guided(outcome, "y", ["tailscale", "shinobi"])
+                self.assertEqual(
+                    events,
+                    [
+                        "apt:shinobi",
+                        "stage:shinobi",
+                        "consent",
+                        "apt:tailscale",
+                        "stage:tailscale",
+                    ],
+                )
+
+    def test_standalone_tailscale(self):
+        self.assertEqual(
+            self.guided("ok", modules=["tailscale"]),
+            ["apt:tailscale", "stage:tailscale"],
+        )
+
+    def test_combined_prepare_rejected_but_preflight_simulates(self):
+        with patch.object(app, "installed", return_value=False), patch.object(
+            app, "listeners", return_value=set()
+        ), patch.object(
+            app, "capture", return_value="Inst tailscale (1 jammy [arm64])"
+        ) as capture, patch.object(
+            app.capacity, "packages"
+        ) as budget, patch.object(
+            app, "run"
+        ) as run:
+            names = {"shinobi", "tailscale"}
+            with self.assertRaisesRegex(ValueError, "Pisahkan persiapan"):
+                app.apt(names, True, set())
+            capture.assert_not_called()
+            app.preflight(names, False)
+            self.assertEqual(capture.call_args.args[:2], ("apt-get", "-s"))
+            self.assertIn("tailscale", capture.call_args.args)
+            budget.assert_called_once()
+            run.assert_not_called()
+
+    def test_transitive_tailscale_blocked(self):
+        for action in ("Inst tailscale", "Conf tailscale:arm64"):
+            with patch.object(app, "installed", return_value=False), patch.object(
+                app, "capture", return_value=action + " (1 jammy [arm64])"
+            ), patch.object(app, "run") as run:
+                with self.assertRaisesRegex(ValueError, "Tailscale di luar tahapnya"):
+                    app.apt({"shinobi"}, True, set())
+                run.assert_not_called()
+
+
 class OwnerBot(unittest.TestCase):
     def setUp(self):
         self.api = Mock(return_value={"message_id": 7})

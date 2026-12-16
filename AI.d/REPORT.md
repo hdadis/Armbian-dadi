@@ -4,9 +4,17 @@ Basis 3d1a37bd3a90d7518e0e8a7e648da30fbbb9fb9c. Lingkup tinjauan manual adalah r
 
 ## FiberHome HG680P
 
-Revisi setelah 4f9f179. Profil yang diberikan adalah Amlogic S905X, empat Cortex-A53 1,512 GHz, ARM64, DT Meson GXL P212, Armbian-unofficial 24.2.0-trunk, Ubuntu 22.04.3 Jammy, kernel 5.15.141-ophub. RAM usable 1,8 GiB, ZRAM swap 904,9 MiB, /var/log ZRAM 50 MiB, eMMC 7,3 GiB, root ext4 6,8 GiB dengan sisa 2,7 GiB, HDD NTFS 931,5 GiB. Spesifikasi berasal dari pemilik. Perangkat tidak terhubung ke lingkungan uji.
+Profil perangkat dari revisi 3816321 dengan koreksi urutan pemasangan. Profil yang diberikan adalah Amlogic S905X, empat Cortex-A53 1,512 GHz, ARM64, DT Meson GXL P212, Armbian-unofficial 24.2.0-trunk, Ubuntu 22.04.3 Jammy, kernel 5.15.141-ophub. RAM usable 1,8 GiB, ZRAM swap 904,9 MiB, /var/log ZRAM 50 MiB, eMMC 7,3 GiB, root ext4 6,8 GiB dengan sisa 2,7 GiB, HDD NTFS 931,5 GiB. Spesifikasi berasal dari pemilik. Perangkat tidak terhubung ke lingkungan uji.
 
 **Keputusan pemasangan.** Paket profil lengkap hasil simulasi muat dalam anggaran awal, dengan margin sekitar 333 MiB di luar cadangan dan ruang kerja. Instalasi vendor Shinobi dan puncak RAM saat seluruh aplikasi berjalan bersamaan belum dapat dipastikan. Pada STB ini, tinjau tahap Shinobi secara terpisah sebelum menjalankannya. [Langkah pemasangan dan rollback](README.md#profil-fiberhome-hg680p).
+
+### Regresi urutan Shinobi dan Tailscale
+
+Pemilik melaporkan installer resmi Shinobi pernah gagal pada HG680P yang sudah dipasangi Tailscale. Skrip ALL asli juga menempatkan Shinobi lebih dahulu. Penyebab kegagalan belum dikonfirmasi di perangkat. Enam tahap terakhir ALL-AI kini **Speedtest → Cloudflared → Shinobi → Tailscale → REFRESH → Telegram**. Installer resmi Shinobi tetap utuh.
+
+* Persiapan sumber APT dan simulasi kebutuhan ruang gabungan tetap tersedia. Pemasangan gabungan lewat `--prepare shinobi tailscale` ditolak. Instalasi modul lain dibatalkan sebelum APT menulis bila simulasi merencanakan pemasangan atau konfigurasi Tailscale.
+* Enam tes regresi di `test_deploy.py` memeriksa urutan paket dan tahap secara eksplisit, penolakan bawaan setelah kegagalan APT atau installer atau penundaan Shinobi, persetujuan khusus sebelum paket Tailscale, Tailscale mandiri, pemisahan simulasi dan pemasangan gabungan, serta dependensi tak langsung. REFRESH dan Telegram tetap diproses ketika Tailscale ditunda. Persetujuan melanjutkan Tailscale tidak menghapus status gagal atau tertunda pada Shinobi.
+* Simulasi APT terisolasi Jammy ARM64 dari daftar modul awal hingga dan termasuk prasyarat Shinobi menghasilkan 580 paket tanpa tindakan Inst atau Conf untuk Tailscale, 0 upgrade dan 0 penghapusan. Simulasi ini memakai status dpkg kosong dan profil PipeWire. Uji urutan memakai layanan dan installer tiruan. Jalankan uji fisik dari image bersih sebelum merge, termasuk skenario menolak Tailscale lalu mencoba Shinobi kembali. Tailscale yang sudah ada tidak dicopot atau dihentikan.
 
 ### Ruang dan sumber beban RAM
 
@@ -45,7 +53,7 @@ Untuk Shinobi, mulai pengujian dengan satu kamera dan stream yang dapat direkam 
 
 ### Hasil revisi HG680P
 
-* Enam rangkaian berjumlah **112 tes** (15 + 9 + 13 + 32 + 24 + 19) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
+* Enam rangkaian berjumlah **118 tes** (15 + 9 + 13 + 38 + 24 + 19) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
 * bash -n, ShellCheck untuk skrip ALL-AI, audit, wizard pseudo-terminal, nginx -t, unbound-checkconf, testparm Samba 4.17.12 dengan direktori uji, audio virtual, rotasi dan autoclean terisolasi lulus. Verifikasi systemd mode user mencakup enam unit sebelumnya dan ai-cctv.service dengan UUID uji. Opsi findmnt dan mount dikonfirmasi tersedia pada util-linux Jammy ARM64. Tidak ada aktivasi kamera atau bind mount sungguhan.
 * REFRESH memeriksa kapasitas dan suhu HDD hanya pada I/O aktif yang terdeteksi dan status daya aktif. Pembacaan dapat dilewati pada USB bridge yang tidak mengekspos indikator ini. Pastikan perilaku sleep melalui pengamatan fisik. Log pada ZRAM terverifikasi mendapat ambang rendah 20% dan jeda tulis privat di bawah 5 MiB. Tidak ada perubahan ZRAM, hardware, kernel, DTB, bootloader, governor, installer Shinobi atau menu Telegram.
 * Sebelum menerima untuk produksi, uji reboot dengan HDD terpasang dan tanpa HDD pada sistem uji. Konfirmasi folder rekaman dasar kosong dan terkunci ketika bind tidak tersedia. Uji izin NTFS, UUID salah, ruang menipis, pemulihan mount, tujuan kamera kustom dan penyimpanan tambahan. Hanya jalur standar yang ditangani guard. Pastikan unduhan tidak jatuh ke root. Periksa I/O eMMC, antrean cetak, log, data dan stabilitas selama minimal 24 jam. Hasil ini belum memvalidasi operasi 24/7.
@@ -145,7 +153,7 @@ QEMU menjalankan binary ARM64 di atas kernel host. Uji ini belum membuktikan fun
 
 ## Instalasi terpandu dan kesetaraan fungsi
 
-32 tes dalam test_deploy.py lulus. Urutan instalasi diuji dengan modul dan systemd tiruan. Cakupan mencakup migrasi bot, rollback saat gagal, paket audio, rute aktif, SSHFS, lima menu, penolakan perintah lama dan argumen bebas, tombol kedaluwarsa atau dipakai ulang, pembatasan pemilik, konflik polling, komunikasi berkas dengan worker, pemanggilan dua layanan secara terpisah dan kunci bersama REFRESH. Verifikasi ai-actions.path, ai-actions.service, ai-refresh.service dan ai-refresh.timer dengan systemd-analyze mode user berhasil.
+38 tes dalam test_deploy.py lulus. Urutan instalasi diuji dengan modul dan systemd tiruan. Cakupan mencakup migrasi bot, rollback saat gagal, paket audio, rute aktif, SSHFS, lima menu, penolakan perintah lama dan argumen bebas, tombol kedaluwarsa atau dipakai ulang, pembatasan pemilik, konflik polling, komunikasi berkas dengan worker, pemanggilan dua layanan secara terpisah dan kunci bersama REFRESH. Verifikasi ai-actions.path, ai-actions.service, ai-refresh.service dan ai-refresh.timer dengan systemd-analyze mode user berhasil.
 
 ### Revisi Telegram
 
