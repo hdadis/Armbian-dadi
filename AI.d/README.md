@@ -4,6 +4,45 @@ Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap 
 
 Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**. Lihat [Pusat kredensial](#pusat-kredensial).
 
+## Profil FiberHome HG680P
+
+Target pengujian fisik adalah S905X empat inti Cortex-A53, RAM usable 1,8 GiB, root ext4 6,8 GiB dengan sisa 2,7 GiB, HDD NTFS di /mnt/External dan Armbian 24.2 Jammy ARM64. Lihat [anggaran per aplikasi dan batas uji](REPORT.md#fiberhome-hg680p). Tidak ada perubahan kernel, DTB, bootloader, governor atau ukuran ZRAM.
+
+Pada mesin ini, mulai dengan audit dan simulasi dari checkout baru. Periksa kembali sesudah setiap tahap. Jangan menjalankan seluruh profil sekaligus tanpa membaca anggaran Shinobi terpisah.
+
+```bash
+sudo bash ALL-AI --audit
+sudo bash ALL-AI --install --dry-run
+sudo bash ALL-AI --install refresh
+sudo nano /etc/all-ai/refresh.conf
+refresh --dry-run
+```
+
+* Installer menghitung ukuran arsip dan ukuran terpasang dari kandidat APT. Cadangan root 768 MiB, ruang kerja 256 MiB dan anggaran binary tambahan diperiksa sebelum pemasangan paket. RAM tersedia minimal 384 MiB untuk tahap APT. Swap tidak dihitung sebagai RAM bebas. Pada simulasi, peringatan kapasitas tetap ditampilkan. Jalur vendor memiliki kebutuhan tambahan.
+* Jalankan `sudo bash ALL-AI --audit` ketika beban nyata sedang berlangsung. Catat memori cgroup saat ini dan puncak bila kernel mendukungnya. Tanda tanya berarti penghitung tidak tersedia. VmHWM adalah puncak RSS satu proses yang masih hidup. Jangan menjumlahkan puncak berbeda sebagai beban serentak.
+* Unbound memakai cache pesan 2 MiB dan RRset 4 MiB. Nilai awal cache AdGuard 2 MiB bila belum ditentukan. Cache kustom termasuk nilai nol tetap dipertahankan. Pada RAM sampai 2 GiB hanya `worker_processes auto` di nginx.conf yang menjadi 2 melalui transaksi file. Nilai numerik tetap utuh. Batas empat koneksi berlaku hanya untuk share External-AI.
+* Aria2 memakai satu tugas RPC, satu koneksi per server dan cache 4 MiB. Sesi privat tetap di /var/lib/ai-aria2 dengan interval simpan 30 menit. Satu pekerjaan CLI atau latar belakang dapat berjalan bersama RPC. yt-dlp memakai satu fragmen dan prioritas rendah, FFmpeg pascaproses diminta memakai satu thread. Hindari konversi audio saat beban kamera tinggi. Jalur media dan file sementara unduhan tetap pada tujuan yang sudah diperiksa, dengan syarat minimal 2 GiB bebas saat mulai.
+* Gunakan folder khusus yang tidak dapat dimodifikasi pengguna lain. Jangan mengubah tujuan melalui klien RPC. Periksa izin NTFS sesuai UID akun unduhan. Installer tidak melakukan chmod rekursif ataupun memformat HDD. Saat mengganti drive, periksa mount dan UUID dulu.
+
+### Rekaman Shinobi di HDD
+
+Pengaman ini hanya mencakup `/home/Shinobi/videos` pada instalasi standar. Hentikan kamera dan penulis rekaman sebelum konfigurasi. Periksa tujuan setiap monitor dan penyimpanan tambahan secara terpisah. Jika ada rekaman lama, lokasi kustom, symlink atau mount lain, installer tidak memindahkan rekaman. Pertahankan cadangan dan lakukan migrasi terencana.
+
+1. Pastikan HDD USB lokal terpasang di /mnt/External, UUID terbaca, dan sedikitnya 4 GiB bebas. Jalankan `sudo bash ALL-AI --install shinobi` saat siap. Instalasi lama yang dikenali melewati installer vendor. Untuk instalasi baru, pemeriksaan awal membutuhkan 2 GiB root bebas dan 640 MiB RAM tersedia. Kebutuhan nyata dari npm dan MariaDB bisa lebih tinggi.
+2. Gunakan installer resmi interaktif. Tunda autostart kamera. Setelah installer selesai, setujui pengaman hanya jika direktori rekaman standar kosong dan tidak sedang ditulis. ALL-AI memakai `chattr +i` pada direktori kosong yang mendasari mount di ext4. Atribut ini menolak pembuatan rekaman di eMMC ketika bind mount tidak ada. Hanya direktori itu yang diberi atribut.
+3. Layanan `ai-cctv.service` memeriksa UUID, perangkat USB, mount dan ruang sebelum melakukan bind dari `/mnt/External/Shinobi/videos`. Periksa hasilnya sebelum mulai merekam.
+
+```bash
+systemctl status ai-cctv.service --no-pager
+findmnt -M /mnt/External
+findmnt -M /home/Shinobi/videos
+df -h / /mnt/External /home/Shinobi/videos
+```
+
+Jika pengaman gagal, dibatalkan atau belum terverifikasi, jangan mulai rekaman. Pastikan kedua jalur media menunjuk HDD yang benar. Periksa pemulihan sesudah reboot. Setelah HDD dipasang kembali, saat kamera berhenti, periksa mount yang ada lalu gunakan `sudo systemctl restart ai-cctv.service` bila bind hilang. Layanan tidak melepas media aktif. Tidak ada pemindahan DB, perubahan installer resmi, penghapusan rekaman, atau penetapan retensi otomatis. Verifikasi izin tulis akun kamera di NTFS.
+
+Untuk rollback, hentikan kamera, pastikan semua penulis berhenti dan periksa mount. Jalankan `sudo systemctl disable --now ai-cctv.service`. Hanya bila mount tersebut memang bind buatan ALL-AI, lepaskan dengan `sudo umount /home/Shinobi/videos`. Jangan paksa bila sibuk. Kembalikan transaksi file. Biarkan pengaman tetap ada jika rekaman belum dialihkan. Hanya bila atribut dipasang oleh ALL-AI dan direktori kosong di ext4 sudah terlihat kembali tanpa mount, gunakan `sudo chattr -i /home/Shinobi/videos` untuk mengembalikan izin semula. Jangan menjalankannya pada HDD atau direktori berisi data.
+
 ## Instalasi utama
 
 Gunakan checkout lengkap dan tepercaya. Jalankan dari konsol lokal pada salinan Armbian 24 ARM64 dengan systemd. Tidak perlu menjalankan `ALL`, `Telegram`, `REFRESH`, atau installer lama. `ALL-AI` membaca HTML game dari file NES dengan hash yang sudah ditetapkan. Blok shell NES tidak dieksekusi.
@@ -87,7 +126,7 @@ sudo bash ALL-AI --apply moc
 moc432
 ```
 
-`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Ambang 2 GiB hanya batas minimum. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
+`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Periksa anggaran ruang paket, cadangan dan RAM sesuai profil HG680P. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
 
 ## Konfigurasi dan aktivasi
 
@@ -127,7 +166,7 @@ sudo bash ALL-AI --dry-run refresh
 sudo bash ALL-AI --install refresh
 ```
 
-Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi yang sudah ada, memvalidasi unit kemudian meminta persetujuan sebelum migrasi atau aktivasi. Memilih Telegram juga menyertakan tahap ini. Gunakan `sudo bash ALL-AI --prepare refresh` bila hanya ingin menyiapkan file dan unit tanpa mengaktifkan timer baru. Jika logrotate belum tersedia, rotasi dilewati. Tidak ada cron baru.
+Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi kustom, memperbarui template lama yang hash-nya masih cocok, memvalidasi unit kemudian meminta persetujuan sebelum migrasi atau aktivasi. Memilih Telegram juga menyertakan tahap ini. Gunakan `sudo bash ALL-AI --prepare refresh` bila hanya ingin menyiapkan file dan unit tanpa mengaktifkan timer baru. Jika logrotate belum tersedia, rotasi dilewati. Tidak ada cron baru.
 
 ### Jadwal dan perintah manual
 
@@ -152,10 +191,10 @@ Laporan terakhir disimpan di RAM sesudah siklus pertama. Waktu menggunakan detik
 
 ### Ambang dan perlindungan
 
-* `ram_pct=10` memperingatkan bila MemAvailable di bawah 10% RAM, dengan batas bawah `min_ram_mib=96` MiB dan batas atas 20% total. Swap diperingatkan mulai 90% penggunaan. CPU tinggi memerlukan sampel pemakaian sedikitnya 95% dan load 15 menit setidaknya sejumlah CPU logis.
-* `disk_pct=10` memberi peringatan di bawah 10% kapasitas, dibatasi 16 GiB. Ruang eksternal diperiksa hanya pada mount blok lokal yang dikenali di `/mnt/External`. Data tulis berasal dari statistik kernel. Kode umur eMMC 9–11 atau pre-EOL 2–3, suhu zona 80 °C dan HDD aktif 55 °C memicu peringatan bila tersedia. Periksa spesifikasi papan. Indikator cpufreq cooling dan penghitung throttling bergantung driver. Tidak ada uji tulis atau pemaksaan SMART.
+* `ram_pct=15` memperingatkan bila MemAvailable di bawah 15% RAM, dengan batas bawah `min_ram_mib=96` MiB dan batas atas 20% total. Swap diperingatkan mulai 90% penggunaan. CPU tinggi memerlukan sampel pemakaian sedikitnya 95% dan load 15 menit setidaknya sejumlah CPU logis.
+* `disk_pct=10` memberi peringatan di bawah 10% kapasitas, dibatasi 16 GiB. Ruang eksternal diperiksa hanya pada HDD lokal yang dikenali di `/mnt/External`, termasuk ntfs, ntfs3 dan fuseblk. Saat idle atau bila status tidak diketahui, pembacaan kapasitas dan suhu HDD dilewati. Data tulis berasal dari statistik kernel. Kode umur eMMC 9–11 atau pre-EOL 2–3, suhu awal `temp_warn_c=75`, suhu tinggi `temp_high_c=80` dan HDD aktif 55 °C memicu peringatan bila tersedia. Periksa spesifikasi papan. Indikator cpufreq cooling dan penghitung throttling bergantung driver. Tidak ada uji tulis atau pemaksaan SMART.
 * `autoclean=yes` hanya membersihkan paket usang setelah simulasi APT menemukan kandidat, root di bawah `min_free_mib=2048` MiB dan cache mencapai `min_cache_mib=128` MiB. Lewati bila cache berada di mount terpisah, ada symlink, indeks tidak tersedia atau APT sudah punya jadwal pembersihan. Tidak menghapus unduhan, ROM, rekaman, playlist atau basis data.
-* Logrotate hanya menangani `/var/log/all-ai/maintenance.log` milik ALL-AI dengan aturan privat, ukuran 256 KiB dan empat arsip. Hanya tindakan tertentu pada pemeliharaan lengkap yang ditulis. Direktori tanpa penanda kepemilikan, symlink dan mount terpisah termasuk /var/log di zram dilewati atau ditolak. Log Nginx lokal di atas `nginx_log_mib=64` MiB hanya memicu peringatan. Rotasi aplikasi tetap mengikuti kebijakan distro.
+* Logrotate hanya menangani `/var/log/all-ai/maintenance.log` milik ALL-AI dengan aturan privat, ukuran 256 KiB dan empat arsip. Hanya tindakan tertentu pada pemeliharaan lengkap yang ditulis. Direktori tanpa penanda kepemilikan, symlink dan mount terpisah dilewati atau ditolak. Pengecualian khusus /var/log pada perangkat ZRAM terverifikasi. Peringatan saat ruang bebas 20% atau kurang, hentikan penulisan log privat di bawah 5 MiB. Log Nginx hanya memicu peringatan pada 5 MiB di ZRAM atau `nginx_log_mib=64` MiB di root. Rotasi aplikasi tetap mengikuti kebijakan distro.
 * `dns_check=yes` memeriksa jawaban DNS lokal pada 53 dan 5335 bila aktif. Pemeriksaan lain sesuai layanan dan alat yang tersedia mencakup status backend Tailscale, respons HEAD situs loopback Nginx ALL-AI, scheduler CUPS lokal, ping internal smbd dan kecocokan PID siap bot. Tes yang gagal tidak menyebabkan restart layanan aktif.
 * `recover=` kosong secara bawaan. Contoh `recover=nginx,unbound`. Pilihan lain hanya AdGuardHome, ai-monitor dan ai-cloudflared. Kedua siklus dan mode manual hanya dapat memulai unit enabled yang masih failed sesudah pemeriksaan ulang. Maksimal satu percobaan per siklus, jeda satu jam, dua percobaan per unit dalam jendela 24 jam selama boot yang sama. Percobaan gagal juga dihitung. Batas systemd dan konflik bot berstatus 78 dihormati. Riwayat tersimpan di /run/all-ai-recovery.json.
 * `telegram=no` dapat diubah menjadi yes untuk mengirim perubahan peringatan kepada pemilik. Bot yang sudah aktif memeriksa laporan tiap lima menit. Lima menu tetap sama.

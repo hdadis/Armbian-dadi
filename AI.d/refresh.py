@@ -32,6 +32,8 @@ ai-monitor ai-aria2 ai-cloudflared shinobi pm2-root""".split()
 RECOVER = {"ai-monitor", "ai-cloudflared", "nginx", "unbound", "AdGuardHome"}
 BOUNDS = {
     "ram_pct": (1, 20),
+    "temp_warn_c": (45, 95),
+    "temp_high_c": (46, 100),
     "disk_pct": (1, 30),
     "interval_hours": (1, 168),
     "min_free_mib": (128, 65536),
@@ -67,7 +69,11 @@ def parse(text):
             out[key] = units
         else:
             raise ValueError("Kunci atau nilai konfigurasi REFRESH tidak valid")
-    out.setdefault("ram_pct", 10)
+    out.setdefault("ram_pct", 15)
+    out.setdefault("temp_warn_c", 75)
+    out.setdefault("temp_high_c", 80)
+    if out["temp_warn_c"] >= out["temp_high_c"]:
+        raise ValueError("Ambang suhu awal harus di bawah ambang tinggi")
     out.setdefault("disk_pct", 10)
     if set(out) != set(BOUNDS) | FLAGS | {"recover"}:
         raise ValueError("Konfigurasi REFRESH belum lengkap")
@@ -452,7 +458,14 @@ RULE = Path("/usr/local/share/all-ai/refresh.logrotate")
 
 def rotate(points, dry, notes):
     # Never run global policies, rotate only a bounded, root-owned action log.
-    if not local_path(LOGDIR, points, True) or not local_path(RULE, points):
+    logpoints = points
+    if telemetry.zram_log():
+        disk = os.statvfs("/var/log")
+        if disk.f_bavail * disk.f_frsize < 5 * MIB:
+            notes.append("Penulisan log dilewati, ZRAM hampir penuh")
+            return
+        logpoints = points - {Path("/var/log")}
+    if not local_path(LOGDIR, logpoints, True) or not local_path(RULE, points):
         notes.append("Log ALL-AI dilewati pada mount terpisah atau symlink")
         return
     if not RULE.is_file() or not shutil.which("logrotate"):
@@ -536,12 +549,15 @@ def inspect(cfg, dry, light=False):
     free = telemetry.sample(cfg, notes, alerts, light)
     notes.append("Unit terdeteksi: " + ", ".join(sorted(units)))
     if not light and "nginx" in units:
+        zram = telemetry.zram_log()
+        logpoints = points - {Path("/var/log")} if zram else points
+        threshold = min(cfg["nginx_log_mib"], 5) if zram else cfg["nginx_log_mib"]
         for filename in ("access.log", "error.log"):
             p = Path("/var/log/nginx") / filename
             if (
-                local_path(p, points)
+                local_path(p, logpoints)
                 and p.is_file()
-                and p.stat().st_size >= cfg["nginx_log_mib"] * MIB
+                and p.stat().st_size >= threshold * MIB
             ):
                 alerts.append("Periksa logrotate Nginx " + filename)
     if "ai-aria2" in units:

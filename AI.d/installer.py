@@ -24,6 +24,8 @@ import credentials
 import refresh
 import deploy
 import schedules
+import capacity
+import cctv
 
 sys.path.pop(0)
 
@@ -139,6 +141,7 @@ def audit():
         print(cmd, shutil.which(cmd) or "-")
     if shutil.which("lsblk"):
         print(capture("lsblk", "-o", "NAME,TYPE,TRAN,FSTYPE,SIZE,UUID,MOUNTPOINTS"))
+    capacity.usage(SERVICES)
     print("Root MiB bebas", shutil.disk_usage("/").free // 2**20)
     if shutil.which("ss"):
         busy = listeners()
@@ -420,7 +423,7 @@ def dns_config(raw, lists, exceptions=False):
         dns["fallback_dns"] = list(dict.fromkeys(fallback + old))
         dns["upstream_dns"] = ["127.0.0.1:5335"]
     if dns.get("cache_size") is None:
-        dns["cache_size"] = 4194304
+        dns["cache_size"] = 2097152
     if lists:
         if any(
             "gabungan_stabil.txt" in f.get("url", "") for f in cfg.get("filters", [])
@@ -527,6 +530,13 @@ def free_port(port, busy, target):
     need(port not in busy or Path(target).is_file(), f"Port {port} sudah terpakai")
 
 
+def nginx_workers(raw):
+    # Preserve numeric settings, comments and all vhosts.
+    return re.sub(
+        r"(?m)^([ \t]*worker_processes[ \t]+)auto([ \t]*;)", r"\g<1>2\2", raw, count=1
+    )
+
+
 def site(plan, name, addr, port, root, busy, extra=""):
     path = f"/etc/nginx/conf.d/all-ai-{name}.conf"
     free_port(port, busy, path)
@@ -613,6 +623,14 @@ def modules(plan, args, names, busy):
             ),
             "IP tidak ditemukan",
         )
+    if names & {"nginx", "nes", "ariang"}:
+        main = Path("/etc/nginx/nginx.conf")
+        if main.is_file() and capacity.memory()["MemTotal"] <= 2048:
+            raw = main.read_text()
+            updated = nginx_workers(raw)
+            if updated != raw:
+                plan.add(main, updated, replace=True)
+                plan.checks.append(["nginx", "-t"])
     if "drive" in names:
         drive(plan, args.uuid, getattr(args, "user", None))
     if "unbound" in names:
@@ -626,7 +644,11 @@ def modules(plan, args, names, busy):
                     ),
                     f"Konflik: {p}",
                 )
-        plan.add(dest, (HERE / "unbound.conf").read_bytes())
+        plan.managed(
+            dest,
+            (HERE / "unbound.conf").read_bytes(),
+            prior=("8e18e70f8c840df3c01ca0b0e46cae0fc8b7f45de5da55254f53088126c75289",),
+        )
         plan.checks.append(["unbound-checkconf"])
     if "adguard" in names:
         if AGH.exists():
@@ -691,9 +713,7 @@ def modules(plan, args, names, busy):
         if line not in raw.splitlines():
             need("[external-ai]" not in raw.lower(), "Share telah ada")
             plan.add(smb, raw.rstrip("\n") + "\n" + line + "\n", replace=True)
-        plan.add(
-            "/etc/samba/all-ai.conf",
-            f"""[External-AI]
+        share = f"""[External-AI]
     path = {EXT}
     valid users = {user}
     guest ok = no
@@ -705,7 +725,12 @@ def modules(plan, args, names, busy):
     aio write size = 1
     root preexec = /usr/bin/mountpoint -q {EXT}
     root preexec close = yes
-""",
+"""
+        # Limit only this share. Keep synchronous client flush requests intact.
+        plan.managed(
+            "/etc/samba/all-ai.conf",
+            share + "    max connections = 4\n    strict sync = yes\n",
+            prior=(digest(share.encode()),),
         )
         plan.checks.append(["testparm", "-s", "--section-name=External-AI"])
     if "moc" in names:
@@ -874,7 +899,10 @@ LoadCredential=owner:/etc/all-ai/owner""",
             "/usr/local/bin/ai-download",
             (HERE / "download").read_bytes(),
             0o755,
-            ("1a71a984c655c52b5dbec3a1113a124fa832d16a13f02c78dd3be0c3217e9231",),
+            (
+                "b3f5f321ec73936149d8ab947aaab9dcfaf246849cc886d1b7449ba591532735",
+                "1a71a984c655c52b5dbec3a1113a124fa832d16a13f02c78dd3be0c3217e9231",
+            ),
         )
         for alias, mode in [
             ("yt", "video"),
@@ -955,7 +983,13 @@ def packages(names):
     return sorted({p for n in names for p in PACKAGES[n].split()})
 
 
-def apt(names, apply, busy, sshfs=False):
+def preflight(names, sshfs):
+    if Path("/usr/local/bin/cloudflared").exists():
+        names.discard("cloudflared")
+    apt(names, False, listeners(), sshfs, budget_only=True)
+
+
+def apt(names, apply, busy, sshfs=False, budget_only=False):
     wanted = packages(names)
     if sshfs:
         wanted.extend(["sshfs", "openssh-client"])
@@ -987,7 +1021,6 @@ def apt(names, apply, busy, sshfs=False):
         )
     if not missing:
         return
-    need(shutil.disk_usage("/").free > 2 * 2**30, "Root < 2 GiB")
     opts = [
         "--no-remove",
         "--no-upgrade",
@@ -1001,6 +1034,7 @@ def apt(names, apply, busy, sshfs=False):
         not re.search(r"(?m)^(Remv |Inst \S+ \[)", report),
         "APT akan mengubah paket lama",
     )
+    capacity.packages(report, capture, names, apply or budget_only)
     if apply:
         run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)
         need(all(installed(p) for p in missing), "Paket tidak lengkap")
@@ -1008,7 +1042,9 @@ def apt(names, apply, busy, sshfs=False):
 
 def shinobi(apply):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
-        print("Shinobi sudah ada")
+        print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
+        if apply:
+            cctv.setup(sys.modules[__name__], cctv.storage()[0])
         return
     need(not os.path.lexists("/home/Shinobi"), "Periksa instalasi Shinobi lama")
     if not apply:
@@ -1019,6 +1055,11 @@ def shinobi(apply):
         "Shinobi: database atau port aktif, tinjau manual",
     )
     need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")
+    capacity.check(1024 * 2**20, min_ram=640)
+    uuid, _ = cctv.storage()
+    print(
+        "Jangan mulai kamera sebelum pengaman HDD diverifikasi. Pilih tidak untuk autostart vendor dahulu."
+    )
     with tempfile.TemporaryDirectory() as d:
         script = Path(d) / "official.sh"
         run(
@@ -1042,6 +1083,7 @@ def shinobi(apply):
             Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
             "Verifikasi Shinobi manual",
         )
+    cctv.setup(sys.modules[__name__], uuid)
 
 
 VENDORS = {
@@ -1165,6 +1207,19 @@ def refresh_files(plan):
     config = refresh.CONFIG
     trusted(config.parent)
     refresh.config(HERE / "refresh.conf")
+    if config.exists() and digest(current(config)) in {
+        "6f952bdbff34fe2a9d172f2cf3231ab466a43a7b03799829acc4ecdf3ddd4b4f",
+        "d9af4bb217b9ee2db72b86449a06462ed81696650f8ce90bace2f81cdab1aff2",
+    }:
+        plan.managed(
+            config,
+            (HERE / "refresh.conf").read_bytes(),
+            0o600,
+            prior=(
+                "6f952bdbff34fe2a9d172f2cf3231ab466a43a7b03799829acc4ecdf3ddd4b4f",
+                "d9af4bb217b9ee2db72b86449a06462ed81696650f8ce90bace2f81cdab1aff2",
+            ),
+        )
     if not config.exists():
         need(
             not config.parent.exists()
@@ -1176,12 +1231,20 @@ def refresh_files(plan):
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
         prior=(
+            "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
             "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
         ),
     )
-    for name in ("telemetry.py", "refresh.logrotate"):
-        plan.add("/usr/local/share/all-ai/" + name, (HERE / name).read_bytes())
+    plan.managed(
+        "/usr/local/share/all-ai/telemetry.py",
+        (HERE / "telemetry.py").read_bytes(),
+        prior=("320d3baa93686bdaa8aa70e0c43c14cf6e94707ffd9835e766ebd58d4db5ed69",),
+    )
+    plan.add(
+        "/usr/local/share/all-ai/refresh.logrotate",
+        (HERE / "refresh.logrotate").read_bytes(),
+    )
     plan.add("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755)
     plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
 

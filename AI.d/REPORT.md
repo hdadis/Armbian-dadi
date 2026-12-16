@@ -2,6 +2,54 @@
 
 Basis 3d1a37bd3a90d7518e0e8a7e648da30fbbb9fb9c. Lingkup tinjauan manual adalah rantai ALL serta alternatif relevan. Pemeriksaan sintaks juga mencakup berkas lain di root. Tidak ada installer asli yang dijalankan. Hanya ALL-AI dan direktori baru AI.d masuk diff. Aplikasi lama, termasuk LibreOffice, tidak dijadwalkan untuk dihapus.
 
+## FiberHome HG680P
+
+Revisi setelah 4f9f179. Profil yang diberikan adalah Amlogic S905X, empat Cortex-A53 1,512 GHz, ARM64, DT Meson GXL P212, Armbian-unofficial 24.2.0-trunk, Ubuntu 22.04.3 Jammy, kernel 5.15.141-ophub. RAM usable 1,8 GiB, ZRAM swap 904,9 MiB, /var/log ZRAM 50 MiB, eMMC 7,3 GiB, root ext4 6,8 GiB dengan sisa 2,7 GiB, HDD NTFS 931,5 GiB. Spesifikasi berasal dari pemilik. Perangkat tidak terhubung ke lingkungan uji.
+
+**Keputusan pemasangan.** Paket profil lengkap hasil simulasi muat dalam anggaran awal, dengan margin sekitar 333 MiB di luar cadangan dan ruang kerja. Instalasi vendor Shinobi dan puncak RAM saat seluruh aplikasi berjalan bersamaan belum dapat dipastikan. Pada STB ini, tinjau tahap Shinobi secara terpisah sebelum menjalankannya. [Langkah pemasangan dan rollback](README.md#profil-fiberhome-hg680p).
+
+### Ruang dan sumber beban RAM
+
+Simulasi APT Jammy ARM64 tanpa rekomendasi, metadata rilis dasar dan tiga vendor, database dpkg kosong. Setiap baris dihitung sendiri dari Size dan Installed-Size untuk versi persis yang dipilih. Jangan menjumlahkan baris karena banyak dependensi dipakai bersama. Nilai dalam MiB. Kolom terakhir menunjukkan beban yang harus diukur untuk mendapatkan puncak RAM pada perangkat.
+
+| Modul | Arsip | Terpasang | Beban saat pengukuran |
+|---|---:|---:|---|
+| Base | 127,45 | 402,55 | APT, unpack, Python, FFmpeg dan sesi audio |
+| Drive | 16,99 | 58,79 | ntfs-3g bila FUSE, salin file besar dan banyak file kecil |
+| Unbound | 34,68 | 124,37 | Cache hangat dan kueri bersamaan. Cache pesan 2 MiB dan RRset 4 MiB, 128 kueri per thread. |
+| AdGuard | 31,37 | 113,07 | Dependensi saja. Ukur saat memuat ulang filter, kueri dan DHCP. Cache bawaan ALL-AI 2 MiB bila belum disetel. |
+| Samba | 49,43 | 199,26 | Hingga empat koneksi External-AI, transfer bersamaan dengan CCTV. Flush sinkron tetap dihormati. |
+| MOCP dan PipeWire | 126,20 | 413,91 | Decode, DSP stereo 48 kHz, audio Bluetooth jika digunakan |
+| Printer dan scanner | 148,12 | 538,82 | Rasterisasi PDF, spool CUPS dan scan resolusi tinggi. Awasi ruang /var/spool. |
+| Nginx | 28,59 | 98,57 | Dua worker untuk auto pada RAM paling banyak 2 GiB, beberapa klien dan aset besar |
+| NES | 28,59 | 98,57 | Nginx bersama, emulator berjalan di browser klien. ROM dan BIOS di luar paket. |
+| Downloader | 124,08 | 395,33 | Satu RPC dan satu tugas manual bersamaan, FFmpeg terpisah, cache Aria2 4 MiB |
+| AriaNg | 28,59 | 98,57 | Nginx bersama, UI di browser, HTML rilis terpisah |
+| Speedtest | 10,57 | 37,63 | Lonjakan CPU dan bandwidth selama uji manual |
+| Cloudflared | 17,51 | 36,09 | Tunnel aktif dan rekoneksi |
+| Tailscale | 39,48 | 83,86 | Transfer melalui subnet dan koneksi relay |
+| REFRESH | 13,12 | 47,36 | Pemeriksaan ringan, pemeliharaan dan simulasi APT secara terpisah |
+| Telegram | 18,08 | 64,91 | Long polling, aksi sementara dan respons daftar perangkat |
+| Shinobi | 26,43 | 117,08 | Hanya paket awal. Ukur Node, PM2, MariaDB, FFmpeg per kamera dan pemasangan npm. |
+| **Profil gabungan, 588 paket** | **295,09** | **1.000,20** | Tidak termasuk tahap dinamis vendor, basis data, rekaman, backup dan unduhan pengguna |
+
+Perhitungan installer memakai kandidat APT pada perangkat. Pada simulasi gabungan, arsip dan paket sekitar 1.296 MiB dibulatkan ke atas, ditambah 112 MiB anggaran AdGuard dan AriaNg, 256 MiB ruang kerja dan 768 MiB cadangan. Total 2.432 MiB dari sekitar 2.765 MiB tersedia. Indeks APT, perbedaan versi, filesystem, skrip pascapemasangan dan backup dapat mengubah hasil. APT tanpa paket baru tidak mengukur kebutuhan installer pihak ketiga. Guard tambahan sebelum installer Shinobi baru memerlukan sedikitnya 2 GiB bebas dan 640 MiB MemAvailable. Jika tidak terpenuhi, tahap itu ditunda. Tidak ada upgrade atau penghapusan paket dalam simulasi.
+
+**Peak RAM.** Tidak ada pembacaan RAM fisik STB. Nilai cache hanya sebagian memori aplikasi. Ambang 15% menyisakan sekitar 276 MiB MemAvailable dari 1,8 GiB. Jangan menghitung swap ZRAM sebagai tambahan RAM fisik. Jalankan `sudo bash ALL-AI --audit` pada idle, lalu saat beban pada tabel aktif dan kondisi gabungan. Audit membaca cgroup v2 memory.current dan memory.peak, atau v1 usage dan max_usage bila tersedia, serta VmHWM proses yang masih hidup. Kernel 5.15 dapat tidak menyediakan memory.peak. Puncak per proses bukan total serentak. Proses yang sudah keluar dapat terlewat. Catat MemAvailable minimum, swap, OOM, suhu dan throttling selama uji beban. Jika puncak belum dapat dibaca, tandai belum terukur.
+
+### Audio dan CCTV
+
+Uji tambahan memakai QEMU user dengan model cortex-a53, aplay Jammy ARM64 1.2.6 dan Rubber Band LADSPA 2.0.0 ARM64. Sinyal sintetis stereo 48 kHz delapan detik, A440 dimodulasi 120 BPM, terukur 432 Hz dan 120 BPM di kedua kanal. Keluaran memakai file virtual. Pengukuran proses anak termasuk emulator sekitar 10,75 detik CPU dan 32,8 MiB puncak RSS. Angka ini tidak mewakili performa native, latensi, beban decoder MOCP atau kemampuan real-time S905X. Uji playback nyata dengan dan tanpa efek, pantau underrun dan suhu saat transfer Samba serta rekaman berjalan.
+
+Untuk Shinobi, mulai pengujian dengan satu kamera dan stream yang dapat direkam tanpa transcode. Contoh 2 Mbit/detik kontinu memakai sekitar 21,6 GB per hari sebelum overhead. Ukur bitrate nyata dan pertumbuhan DB. Tambahkan kamera satu per satu. Uji deteksi gerak dan transcode secara terpisah karena menambah beban. Jangan mengasumsikan akselerasi perangkat keras tersedia. Jangan menjalankan konversi audio, Speedtest dan pengujian kamera pertama sekaligus.
+
+### Hasil revisi HG680P
+
+* Enam rangkaian berjumlah **112 tes** (15 + 9 + 13 + 32 + 24 + 19) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
+* bash -n, ShellCheck untuk skrip ALL-AI, audit, wizard pseudo-terminal, nginx -t, unbound-checkconf, testparm Samba 4.17.12 dengan direktori uji, audio virtual, rotasi dan autoclean terisolasi lulus. Verifikasi systemd mode user mencakup enam unit sebelumnya dan ai-cctv.service dengan UUID uji. Opsi findmnt dan mount dikonfirmasi tersedia pada util-linux Jammy ARM64. Tidak ada aktivasi kamera atau bind mount sungguhan.
+* REFRESH memeriksa kapasitas dan suhu HDD hanya pada I/O aktif yang terdeteksi dan status daya aktif. Pembacaan dapat dilewati pada USB bridge yang tidak mengekspos indikator ini. Pastikan perilaku sleep melalui pengamatan fisik. Log pada ZRAM terverifikasi mendapat ambang rendah 20% dan jeda tulis privat di bawah 5 MiB. Tidak ada perubahan ZRAM, hardware, kernel, DTB, bootloader, governor, installer Shinobi atau menu Telegram.
+* Sebelum menerima untuk produksi, uji reboot dengan HDD terpasang dan tanpa HDD pada sistem uji. Konfirmasi folder rekaman dasar kosong dan terkunci ketika bind tidak tersedia. Uji izin NTFS, UUID salah, ruang menipis, pemulihan mount, tujuan kamera kustom dan penyimpanan tambahan. Hanya jalur standar yang ditangani guard. Pastikan unduhan tidak jatuh ke root. Periksa I/O eMMC, antrean cetak, log, data dan stabilitas selama minimal 24 jam. Hasil ini belum memvalidasi operasi 24/7.
+
 ## Temuan dan perubahan
 
 | Area | Temuan pada jalur lama | Implementasi dan batas |
@@ -49,6 +97,7 @@ shellcheck ALL-AI AI.d/moc432 AI.d/download AI.d/refresh
 /usr/bin/python3 -B AI.d/test_refresh.py
 /usr/bin/python3 -B AI.d/test_deploy.py
 /usr/bin/python3 -B AI.d/test_adaptive.py
+/usr/bin/python3 -B AI.d/test_hg680p.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
@@ -70,7 +119,7 @@ Sembilan tes di test_credentials.py lulus di direktori sementara. Cakupan melipu
 
 Belum ada autentikasi sungguhan, pemakaian token produksi atau pengujian pada perangkat. Uji manual masih diperlukan untuk restart dan rollback unit, koneksi tunnel, RPC, login dari klien, izin pada filesystem target dan pemulihan DNS.
 
-## REFRESH adaptif dan kompatibilitas Jammy ARM64
+## Hasil sebelumnya untuk REFRESH adaptif dan Jammy ARM64
 
 Revisi berdasarkan eeeb368. Perubahan terbatas pada AI.d. Lima menu Telegram, launcher terminal, skrip pemilik dan installer Shinobi tidak diubah. [Panduan aktivasi, ambang dan rollback](README.md#refresh-adaptif).
 

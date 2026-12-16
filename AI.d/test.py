@@ -180,7 +180,7 @@ class Test(unittest.TestCase):
                 .replace("(( EUID != 0 ))", "true")
             )
             for cmd, body in {
-                "findmnt": 'if [[ "$*" == *FSTYPE* ]]; then echo "$DISK"; else echo 8:1; fi',
+                "findmnt": 'if [[ "$*" == *FSTYPE* ]]; then echo "$DISK"; elif [[ "$*" == *SOURCE* ]]; then echo /dev/sda1; else echo 8:1; fi',
                 "df": 'echo "x 0 0 $FREE"',
                 "yt-dlp": 'echo "$@"',
                 "aria2c": 'echo "$@"',
@@ -214,6 +214,14 @@ class Test(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("https://example.org/x", r.stdout)
             self.assertNotEqual(test("rpc", "0:4 cifs").returncode, 0)
+            self.assertIn("--disk-cache=4M", test("file", "8:2 ntfs3").stdout)
+            self.assertIn("--concurrent-fragments 1", test("mp3", "8:2 ntfs").stdout)
+            self.assertNotEqual(test("file", "0:9 fuseblk", bus="mmc").returncode, 0)
+            script = script.replace("-b $source_dev", "$source_dev == /dev/sda1")
+            self.assertIn(
+                "--max-concurrent-downloads=1", test("file", "0:9 fuseblk").stdout
+            )
+            self.assertNotEqual(test("file", "0:9 fuseblk", bus="mmc").returncode, 0)
 
     def test_dry_run_integration(self):
         with patch.object(

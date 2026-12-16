@@ -330,6 +330,20 @@ def setup_dest(app, user):
         app.need(
             app.EXT.is_mount() and dest.resolve() == dest, "Mount eksternal belum siap"
         )
+        if app.capture(
+            "runuser",
+            "-u",
+            user,
+            "--",
+            "find",
+            str(app.EXT),
+            "-maxdepth",
+            "0",
+            "-writable",
+            "-print",
+            optional=True,
+        ):
+            app.run("runuser", "-u", user, "--", "mkdir", "-p", "--", str(dest))
         for p in [dest.parent, dest]:
             if not p.exists():
                 app.trusted(p.parent)
@@ -349,7 +363,7 @@ def stage(app, args, name, folder):
         return stage_adguard(app, args, folder)
     if name == "shinobi":
         if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
-            return
+            return app.shinobi(True)
         if not app.credentials.yes(
             "Jalankan installer resmi Shinobi interaktif sekarang? Backup image dan DB wajib tersedia."
         ):
@@ -556,6 +570,7 @@ def install(app, options):
         "Pasang paket dan terapkan modul tersebut? APT dapat memulai layanan. Siapkan backup dan akses lokal."
     ):
         raise Pending("dibatalkan")
+    app.capacity.check()
     app.run("apt-get", "update")
     if set(names) & (
         set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
@@ -571,6 +586,8 @@ def install(app, options):
             plan = app.Plan()
             app.sources(plan, {name}, True)
             plan.commit()
+    # Check combined dependencies before installing the first application.
+    app.preflight(set(names), bool(options.sshfs))
     cfg = app.credentials.profile(app)
     user = options.user or cfg.get("user")
     if not user and {"samba", "downloader"} & set(names):

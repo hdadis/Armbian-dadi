@@ -11,14 +11,21 @@ read -r device fs < <(findmnt -nr -T . -o MAJ:MIN,FSTYPE)
 [[ "$device" != "$(findmnt -nr -T / -o MAJ:MIN)" ]] || exit 1
 case "$fs" in
     nfs|nfs4|cifs|fuse.sshfs) ;;
-    ext4|xfs|btrfs|ntfs3|fuseblk|exfat)
-        parents=$(lsblk -sno TRAN "/dev/block/$device")
+    ext4|xfs|btrfs|ntfs|ntfs3|fuseblk|exfat)
+        source_dev=/dev/block/$device
+        if [[ "$fs" == fuseblk ]]; then
+            source_dev=$(findmnt --nofsroot -nr -T . -o SOURCE)
+            [[ $source_dev =~ ^/dev/sd[a-z]+[0-9]*$ && -b $source_dev ]] || exit 1
+        fi
+        parents=$(lsblk -sno TRAN "$source_dev")
         grep -qw usb <<<"$parents" || exit 1 ;;
     *) exit 1 ;;
 esac
 free=$(df -Pk . | awk 'END {print $4}')
 (( free >= 2097152 )) || { echo 'Ruang kurang dari 2 GiB'; exit 1; }
 export TMPDIR=.
+aria_limits=(--max-concurrent-downloads=1 --max-connection-per-server=1 --split=1 --disk-cache=4M --file-allocation=none)
+
 if [[ ${1:-} == background ]]; then
     shift
     if [[ ${1:-} == log ]]; then
@@ -41,17 +48,20 @@ case "${1:-}" in
         state=/var/lib/ai-aria2/session
         [[ -d /var/lib/ai-aria2 && ! -L "$state" ]] || exit 1
         [[ -f "$state" ]] || touch "$state"
-        exec aria2c --dir=. --input-file="$state" --save-session="$state" --save-session-interval=600 --auto-save-interval=300 --enable-rpc --rpc-listen-all=false \
-          --rpc-allow-origin-all=false --max-concurrent-downloads=2 --disk-cache=8M \
-          --no-file-allocation-limit=5M --allow-overwrite=false \
+        exec aria2c --dir=. --input-file="$state" --save-session="$state" --save-session-interval=1800 --auto-save-interval=300 --enable-rpc --rpc-listen-all=false \
+          --rpc-allow-origin-all=false "${aria_limits[@]}" \
+          --allow-overwrite=false \
           --conf-path="$CREDENTIALS_DIRECTORY/aria.conf" ;;
 esac
 [[ $# == 2 && "$2" =~ ^https?:// ]] || { echo 'ai-download video|mp3|m4a|file URL'; exit 2; }
+# One interactive/background job per destination, independent of the RPC queue.
+exec 9<.
+flock -n 9 || { echo "Unduhan manual lain masih aktif"; exit 1; }
 case "$1" in
-    file) exec aria2c --no-conf --dir=. --allow-overwrite=false -- "$2" ;;
+    file) exec aria2c --no-conf "${aria_limits[@]}" --dir=. --allow-overwrite=false -- "$2" ;;
     video) args=() ;;
     mp3|m4a) args=(-x --audio-format "$1") ;;
     *) exit 2 ;;
 esac
-exec yt-dlp --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
+exec nice -n 10 yt-dlp --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
     --paths home:. --paths temp:. "${args[@]}" -- "$2"

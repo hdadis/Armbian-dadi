@@ -109,7 +109,8 @@ class Health(Fixture):
             (256, 60, False),
             (256, 42, True),
             (8192, 700, True),
-            (8192, 950, False),
+            (8192, 950, True),
+            (8192, 1400, False),
         ]:
             self.put(
                 "proc/meminfo",
@@ -140,7 +141,7 @@ class Health(Fixture):
             "sda/queue/rotational": "1",
             "sda/device/power/runtime_status": "active",
             "sda/device/hwmon/hwmon1/temp1_input": "58000",
-            "sda/stat": "1 0 2 3 4 5 4096",
+            "sda/stat": "1 0 2 3 4 5 4096 0 1",
         }.items():
             self.put("sys/block/" + file, value)
         notes, alerts = [], []

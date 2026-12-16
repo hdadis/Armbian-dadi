@@ -40,7 +40,8 @@ def temperature(path):
             return value
 
 
-def thermal(notes, alerts):
+def thermal(notes, alerts, cfg=None):
+    cfg = cfg or {}
     base = SYS / "class/thermal"
     temps = [
         v for p in base.glob("thermal_zone*/temp") if (v := temperature(p)) is not None
@@ -55,8 +56,10 @@ def thermal(notes, alerts):
                 )
     if temps:
         notes.append(f"Suhu zona maksimum {max(temps):.1f} °C")
-        if max(temps) >= 80:
+        if max(temps) >= cfg.get("temp_high_c", 80):
             alerts.append("Suhu zona tinggi")
+        elif max(temps) >= cfg.get("temp_warn_c", 75):
+            alerts.append("Suhu zona mulai tinggi")
     else:
         notes.append("Sensor suhu SoC tidak tersedia")
     # cpufreq cooling states are a thermal constraint. Low clock alone is not evidence.
@@ -152,7 +155,7 @@ def drives(notes, alerts):
             )
             if eol in (2, 3) or max(wear, default=0) >= 9:
                 alerts.append("Periksa umur eMMC " + dev.name)
-        elif read(dev / "device/power/runtime_status") == "active":
+        elif busy(dev):
             for sensor in (dev / "device/hwmon").glob("hwmon*/temp1_input"):
                 value = temperature(sensor)
                 if value is not None:
@@ -161,28 +164,91 @@ def drives(notes, alerts):
                         alerts.append("Suhu HDD tinggi " + dev.name)
 
 
+def mounts():
+    result = {}
+    for line in read(PROC / "self/mountinfo").splitlines():
+        left, sep, right = line.partition(" - ")
+        fields = left.split()
+        volume = right.split()
+        if not sep or len(fields) < 6 or len(volume) < 2:
+            continue
+        point = fields[4]
+        if point in ("/var/log", "/mnt/External", "/home/Shinobi/videos"):
+            result[point] = (volume[0], volume[1], fields[2])
+    return result
+
+
+def zram_log():
+    fs, src, dev = mounts().get("/var/log", ("", "", ""))
+    return bool(
+        fs in ("ext4", "ext2", "ext3", "btrfs")
+        and re.fullmatch(r"/dev/zram[0-9]+", src)
+        and read(SYS / "class/block" / Path(src).name / "dev") == dev
+    )
+
+
+def external_disk(volume):
+    fs, src, dev = volume
+    if fs not in {"ext4", "btrfs", "xfs", "exfat", "ntfs", "ntfs3", "fuseblk", "vfat"}:
+        return
+    if src.startswith("/dev/disk/"):
+        src = os.path.realpath(src)
+    match = re.fullmatch(r"/dev/(sd[a-z]+)\d*", src)
+    if not match:
+        return
+    # FUSE has its own virtual major:minor, so identify the local backing partition.
+    partition = read(SYS / "class/block" / Path(src).name / "dev")
+    if not partition or (fs != "fuseblk" and dev != partition):
+        return
+    return SYS / "block" / match[1]
+
+
+def busy(dev):
+    fields = read(dev / "stat").split()
+    return (
+        len(fields) >= 9
+        and fields[8].isdecimal()
+        and int(fields[8]) > 0
+        and read(dev / "device/power/runtime_status") == "active"
+    )
+
+
+def storage(cfg, notes, alerts, light):
+    table = mounts()
+    if zram_log():
+        disk = os.statvfs("/var/log")
+        free = disk.f_bavail * disk.f_frsize // MIB
+        total = disk.f_blocks * disk.f_frsize // MIB
+        notes.append(f"Log ZRAM bebas {free}/{total} MiB")
+        if free * 5 <= total:
+            alerts.append("Ruang log ZRAM rendah")
+    ext = table.get("/mnt/External")
+    if Path("/etc/systemd/system/ai-cctv.service").exists() and (
+        not ext or table.get("/home/Shinobi/videos") != ext
+    ):
+        alerts.append("Mount rekaman Shinobi tidak siap")
+    if light or not ext:
+        return
+    disk = external_disk(ext)
+    if disk is None:
+        notes.append("Kapasitas eksternal dilewati, sumber lokal belum terverifikasi")
+    elif busy(disk):
+        try:
+            space("/mnt/External", "eksternal", cfg, notes, alerts)
+        except OSError:
+            alerts.append("Kapasitas eksternal tidak tersedia")
+    else:
+        notes.append(f"HDD lokal {ext[0]} terpasang, kapasitas dilewati saat idle")
+
+
 def sample(cfg, notes, alerts, light):
     first = cpu()
     memory(cfg, notes, alerts)
-    thermal(notes, alerts)
+    thermal(notes, alerts, cfg)
     free = space("/", "root", cfg, notes, alerts)
     if not light:
         drives(notes, alerts)
-        # Only check actual local block mounts. Never follow a network filesystem.
-        for row in read(PROC / "self/mountinfo").splitlines():
-            left, sep, right = row.partition(" - ")
-            if (
-                sep
-                and left.split()[4] == "/mnt/External"
-                and right.split()[0]
-                in {"ext4", "xfs", "btrfs", "exfat", "ntfs3", "vfat"}
-                and right.split()[1].startswith("/dev/")
-            ):
-                try:
-                    space("/mnt/External", "eksternal", cfg, notes, alerts)
-                except OSError:
-                    alerts.append("Kapasitas eksternal tidak tersedia")
-                break
+    storage(cfg, notes, alerts, light)
     if first:
         time.sleep(0.2)
         second = cpu()
