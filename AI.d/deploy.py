@@ -124,13 +124,89 @@ def stage_drive(app, args):
             raise
 
 
+def activate_dns(app, unit, tx, was_active, verify):
+    """Enable only after functional checks. Restore the previous service state."""
+    try:
+        if not was_active or unit == "AdGuardHome":
+            app.run("systemctl", "start", unit)
+        elif tx:
+            app.run("systemctl", "restart", unit)
+        app.need(active(app, unit), "Layanan belum aktif: " + unit)
+        verify(app)
+        if not was_active:
+            app.run("systemctl", "enable", unit)
+    except BaseException:
+        if tx or not was_active:
+            if active(app, unit):
+                app.run("systemctl", "stop", unit)
+            if tx:
+                app.rollback(tx)
+            if was_active:
+                app.run("systemctl", "start", unit)
+            app.localdns.system_dns(app)
+        raise
+
+
+def verify_unbound(app):
+    app.localdns.effective(app)
+    app.capture("unbound-checkconf")
+    app.need(
+        app.dns_ready(), "Tes DNS TCP/UDP 5335 gagal. Periksa waktu dan DoT TCP 853."
+    )
+    app.localdns.system_dns(app)
+
+
+def stage_unbound(app, args):
+    app.localdns.system_dns(app)
+    was_active = active(app, "unbound")
+    plan = app.Plan()
+    app.modules(plan, args, {"unbound"}, app.listeners())
+    if was_active and plan.files:
+        app.localdns.fallback(app, "unbound")
+        if not app.credentials.yes(
+            "Unbound aktif. Terapkan konfigurasi port 5335 saat pemeliharaan ini?"
+        ):
+            raise Pending("migrasi Unbound ditunda")
+    tx = plan.commit()
+    activate_dns(app, "unbound", tx, was_active, verify_unbound)
+
+
+def adguard_hosts(app, args, raw):
+    busy = app.listeners()
+    args.dns_bind = None
+    try:
+        return app.localdns.adguard(raw, busy)
+    except ValueError as exc:
+        hosts, _ = app.localdns.endpoints(raw)
+        if not any(h in ("0.0.0.0", "::", "*") for h in hosts):
+            raise
+        print(exc)
+        addr = app.local_address(args.bind)
+        if ipaddress.ip_address(addr).is_loopback:
+            raise Pending(
+                "Wildcard DNS bentrok. Ulangi --install adguard --bind IP_LAN atau pilih IP LAN di wizard."
+            )
+        result = app.localdns.adguard(raw, busy, addr)
+        if not app.credentials.yes(
+            f"Ganti wildcard DNS AdGuard dengan {addr}? Akses melalui antarmuka lain dapat berhenti."
+        ):
+            raise Pending("bind AdGuard dipertahankan")
+        args.dns_bind = addr
+        return result
+
+
 def stage_adguard(app, args, folder):
+    app.need(app.dns_ready(), "Unbound belum siap")
+    app.localdns.system_dns(app)
     binary = app.AGH.parent / "AdGuardHome"
     if not app.AGH.is_file():
         if not binary.exists():
             artifact(app, args, "adguard", folder)
             configure(app, args, "adguard")
         if not active(app, "AdGuardHome"):
+            busy = app.listeners()
+            app.localdns.check(busy, "*", 3000, ("tcp",))
+            app.localdns.check(busy, app.local_address(args.bind), 53)
             if not app.credentials.yes(
                 "Jaringan terlindungi dan siap membuka wizard AdGuard pada port 3000?"
             ):
@@ -150,12 +226,21 @@ def stage_adguard(app, args, folder):
                 app.run(str(binary), "-s", "install")
             else:
                 ensure(app, "AdGuardHome")
+        print(
+            "Pilih IP LAN spesifik untuk DNS port 53. Hindari semua antarmuka (0.0.0.0 / ::) dan 127.0.0.53."
+        )
         input(
-            "Selesaikan wizard web AdGuard, pilih IP LAN DNS dan pertahankan satu DHCP. Enter untuk lanjut > "
+            "Selesaikan wizard web AdGuard, pertahankan satu DHCP. Enter untuk lanjut > "
         )
         if not app.AGH.is_file():
             raise Pending("wizard belum selesai")
-    app.need(app.dns_ready(), "Unbound belum siap")
+    app.localdns.system_dns(app)
+    app.need(
+        not app.AGH.stat().st_mode & 0o007,
+        "Batasi izin AdGuardHome.yaml sebelum integrasi",
+    )
+    old = app.AGH.read_text()
+    hosts = adguard_hosts(app, args, old)
     args.blocklists = args.blocklists or app.credentials.yes(
         "Tambahkan 19 sumber filter jika belum ada?"
     )
@@ -164,29 +249,25 @@ def stage_adguard(app, args, folder):
     )
     was_active = active(app, "AdGuardHome")
     if was_active:
-        old = app.AGH.read_text()
-        if app.dns_config(old, args.blocklists, args.exceptions) == old:
+        if app.dns_config(old, args.blocklists, args.exceptions, hosts) == old:
+            app.localdns.verify_adguard(app)
             print("Konfigurasi DNS sudah sesuai")
             return
+        app.localdns.fallback(app, "AdGuardHome")
         if not app.credentials.yes(
-            "DNS cadangan tersedia? Hentikan AdGuard sebentar untuk mengubah upstream?"
+            "DNS cadangan tersedia? Hentikan AdGuard sebentar untuk mengubah DNS?"
         ):
             raise Pending("perlu jendela pemeliharaan DNS")
         app.run("systemctl", "stop", "AdGuardHome")
     try:
+        if was_active:
+            app.localdns.system_dns(app)
         tx = configure(app, args, "adguard")
     except BaseException:
         if was_active:
             app.run("systemctl", "start", "AdGuardHome")
         raise
-    try:
-        ensure(app, "AdGuardHome")
-    except BaseException:
-        if tx and not active(app, "AdGuardHome"):
-            app.rollback(tx)
-            if was_active:
-                app.run("systemctl", "start", "AdGuardHome")
-        raise
+    activate_dns(app, "AdGuardHome", tx, was_active, app.localdns.verify_adguard)
 
 
 def stage_tailscale(app):
@@ -407,7 +488,7 @@ def stage(app, args, name, folder):
         if (
             not args.jetdirect
             and Path("/dev/usb/lp0").is_char_device()
-            and 9100 not in app.listeners()
+            and not app.localdns.tcp_busy(app.listeners(), 9100)
         ):
             args.jetdirect = app.credentials.yes(
                 "Aktifkan JetDirect p910nd pada "
@@ -466,23 +547,10 @@ def stage(app, args, name, folder):
         artifact(app, args, name, folder)
     if name == "cloudflared" and not app.credentials.legacy_tunnel(app):
         prompt_credentials(app, "3", ["tunnel"])
-    if name == "unbound" and active(app, "unbound") and not app.dns_ready():
-        if not app.credentials.yes(
-            "Unbound aktif. Migrasikan ke port 5335 saat pemeliharaan ini?"
-        ):
-            raise Pending("migrasi Unbound ditunda")
+    if name == "unbound":
+        return stage_unbound(app, args)
     previous_bot = name == "telegram" and active(app, "ai-monitor.service")
     tx = configure(app, args, name)
-    if name == "unbound":
-        was_active = active(app, "unbound")
-        try:
-            ensure(app, "unbound", bool(tx))
-            app.need(app.dns_ready(), "Tes DNS 5335 gagal")
-        except BaseException:
-            if tx:
-                app.rollback(tx)
-                app.run("systemctl", "restart" if was_active else "stop", "unbound")
-            raise
     if name == "samba":
         if not app.capture("pdbedit", "-L", "-u", args.user, optional=True):
             if not app.credentials.yes(f"Buat kredensial Samba untuk {args.user}?"):
@@ -564,7 +632,27 @@ def install(app, options):
             print(
                 "Simulasi paket vendor menunggu indeks APT:", ", ".join(sorted(pending))
             )
-        app.apt(set(names) - pending, False, app.listeners(), sshfs=bool(options.sshfs))
+        busy = app.listeners()
+        app.apt(set(names) - pending, False, busy, sshfs=bool(options.sshfs))
+        if "adguard" in names:
+            if app.AGH.is_file():
+                try:
+                    app.localdns.adguard(app.AGH.read_text(), busy)
+                except ValueError as exc:
+                    print(exc)
+                    if not options.bind:
+                        raise
+                    app.localdns.adguard(
+                        app.AGH.read_text(), busy, app.local_address(options.bind)
+                    )
+                    print(
+                        "Perubahan wildcard DNS memerlukan persetujuan saat instalasi."
+                    )
+            else:
+                app.localdns.check(busy, "*", 3000, ("tcp",), "AdGuardHome")
+                app.localdns.check(
+                    busy, app.local_address(options.bind or "127.0.0.1"), 53
+                )
         return
     if not app.credentials.yes(
         "Pasang paket dan terapkan modul tersebut? APT dapat memulai layanan. Siapkan backup dan akses lokal."
@@ -613,6 +701,8 @@ def install(app, options):
         for name in names:
             print("\n==", name, "==", flush=True)
             try:
+                if name == "adguard" and results.get("unbound") != "selesai":
+                    raise Pending("selesaikan Unbound dan tes DNS 5335 dahulu")
                 # Package scripts can start tailscaled before stage_tailscale runs.
                 if (
                     name == "tailscale"

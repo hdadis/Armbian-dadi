@@ -136,7 +136,7 @@ sudo bash ALL-AI --apply moc
 moc432
 ```
 
-`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Periksa anggaran ruang paket, cadangan dan RAM sesuai profil HG680P. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
+`--dry-run` menyimulasikan APT dan menyusun rencana file, tanpa menulis konfigurasi atau mengaktifkan layanan. Beberapa prasyarat baru tersedia setelah prepare. Kecuali untuk modul refresh dan pengaman Unbound sebelum APT, `--prepare` hanya memasang paket yang belum ada, tanpa upgrade atau penghapusan yang terdeteksi di simulasi. Skrip pemelihara paket bisa membuat akun layanan, mengaktifkan unit dan membuka listener bawaan. Periksa firewall dan ruang APT sebelum tahap ini. Periksa anggaran ruang paket, cadangan dan RAM sesuai profil HG680P. `--apply` menolak dependensi yang belum ada, memvalidasi konfigurasi dan memuat ulang definisi unit bila perlu. Layanan lama tidak di-restart otomatis. Pengecualian untuk operasi vendor dijelaskan di bawah.
 
 ## Konfigurasi dan aktivasi
 
@@ -158,7 +158,50 @@ Nginx dan NES memakai loopback secara default. Tambahkan `--bind IP_LAN` hanya b
 
 ## DNS dan DHCP
 
-Pasang dan terapkan `unbound` lebih dahulu. Paket baru memerlukan port default 53 bebas saat pemasangan. Bila ada resolver aktif, jangan mematikannya lewat SSH. Rencanakan migrasi lokal. Periksa konflik fragmen, `sudo unbound-checkconf` dan status. Aktifkan Unbound atau restart sekali saat pemeliharaan untuk menerapkan port baru. Uji `dig @127.0.0.1 -p 5335 example.org A`. DoT memerlukan jam akurat dan akses keluar TCP 853.
+### Melanjutkan instalasi HG680P 1 GB
+
+Jika pemasangan berhenti dengan `Port default unbound terpakai` setelah penambahan repositori vendor, **tidak perlu memasang ulang Armbian**. Jalankan dari checkout lengkap. Pastikan `git branch --show-current` menampilkan `ai/armbian-optimization` sebelum memperbarui cabang. Jangan menimpa perubahan lokal. Sumber APT dengan kandidat yang sudah tersedia dipakai kembali.
+
+```bash
+git branch --show-current
+git pull --ff-only
+ip -brief -4 addr
+sudo ss -Hlnutp 'sport = :53 or sport = :5335 or sport = :3000'
+getent ahostsv4 example.org
+```
+
+Gunakan IP LAN perangkat yang stabil, misalnya ganti `192.168.1.40` di bawah dengan alamat yang terlihat pada antarmuka LAN. Opsi `--install adguard` otomatis mengerjakan Unbound lebih dahulu. Buka wizard hanya di jaringan tepercaya. Di wizard pilih IP LAN tersebut untuk DNS port 53. Jangan pilih semua antarmuka atau opsi perbaikan yang mematikan stub sistem. Tentukan sandi admin dan batasi akses panel web.
+
+```bash
+IP_LAN=192.168.1.40
+sudo bash ALL-AI --install --dry-run adguard --bind "$IP_LAN"
+sudo bash ALL-AI --install adguard --bind "$IP_LAN"
+```
+
+Sesudah kedua modul selesai, periksa hasil berikut dan uji ulang dari klien LAN sebelum mengarahkan klien ke AdGuard. Harapkan jawaban A melalui UDP dan TCP. Pastikan pengelola jaringan dan resolver host tetap berfungsi.
+
+```bash
+systemctl is-active systemd-resolved unbound AdGuardHome
+sudo unbound-checkconf
+sudo ss -Hlnutp 'sport = :53 or sport = :5335'
+dig @127.0.0.1 -p 5335 example.org A +short
+dig @127.0.0.1 -p 5335 example.org A +tcp +short
+dig @"$IP_LAN" example.org A +short
+dig @"$IP_LAN" example.org A +tcp +short
+getent ahostsv4 example.org
+```
+
+Lanjutkan dengan `sudo bash ALL-AI --install` atau pilih modul yang tersisa. Pengaman kapasitas tetap berlaku. Pada pengukuran awal 576 MiB RAM tersedia, batas umum 384 MiB terpenuhi. Shinobi baru memerlukan sedikitnya 640 MiB tersedia saat tahap tersebut dijalankan. Tunda Tailscale bila Shinobi belum selesai.
+
+### Cara menjaga DNS dan melakukan rollback
+
+* Stub `systemd-resolved` di `127.0.0.53:53` dapat tetap aktif. ALL-AI tidak menulis `/etc/resolv.conf`, tidak mengubah NetworkManager, dan tidak mematikan stub. File biasa dengan `nameserver 8.8.8.8` boleh dibiarkan seperti semula. ALL-AI tidak menjadikan AdGuard resolver host secara otomatis.
+* `--prepare unbound` dan instalasi terpandu memasang fragmen `/etc/unbound/unbound.conf.d/all-ai.conf` **sebelum** pemasangan paket baru. Pengaman systemd di `/etc/systemd/system/unbound.service.d/all-ai.conf` mewajibkan fragmen dan memeriksa hasil efektif `127.0.0.1:5335`. `RESOLVCONF=false` di `/etc/default/unbound` mencegah helper Jammy mengiklankan loopback port 53. Opsi kustom yang tidak sesuai atau helper lama yang aktif tanpa pengaman memerlukan tinjauan lokal. DNS melalui TLS memerlukan waktu sistem benar dan akses keluar TCP 853 ke Quad9.
+* Periksa alamat, protokol dan pemilik bila ada konflik. Alamat wildcard IPv6 dianggap berpotensi melayani IPv4. Jika `dns.bind_hosts` AdGuard lama memakai wildcard yang bentrok, instalasi terpandu menawarkan penggantian dengan IP LAN yang tervalidasi. Tinjau dampak pada IPv6, localhost, VPN dan antarmuka lain. Alamat eksplisit lain tetap dipertahankan. Menolak akan menunda tahap itu. Bila wizard menolak wildcard sebelum menyimpan YAML, pilih IP LAN di wizard dan lanjutkan. `--apply` manual tidak mengubah wildcard secara otomatis.
+* Siapkan DNS cadangan untuk host dan klien sebelum menyetujui penghentian sementara AdGuard atau migrasi Unbound. Bila pemeriksaan Unbound gagal, AdGuard ditunda. Bila pemeriksaan konfigurasi atau aktivasi gagal, perubahan file tahap tersebut dipulihkan selama hash masih sesuai. Layanan lama yang dihentikan oleh installer untuk migrasi dijalankan kembali. Jika berkas berubah di luar transaksi, tinjau salinan dan izin sebelum pemulihan manual. Wizard vendor, paket dan repositori tidak dihapus.
+* Simpan ID transaksi yang tercetak. Saat pemasangan paket baru, pengaman systemd dan `RESOLVCONF=false` berada di transaksi tersendiri dan sengaja tetap ada bila pemasangan terputus agar reboot tidak membuka port 53. Untuk membatalkan konfigurasi secara manual, pastikan resolver alternatif bekerja, hentikan layanan terkait saat pemeliharaan dan gunakan `sudo bash ALL-AI --rollback tx-ID` untuk transaksi konfigurasi yang tepat, mulai dari yang terbaru. Jangan lepaskan transaksi pengaman selama paket masih dapat mulai dengan konfigurasi default. Periksa layanan dan uji DNS lagi. Untuk mencoba kembali, cukup ulangi `--install adguard` dengan IP LAN yang benar.
+
+### Jalur manual
 
 Untuk AdGuard Home baru gunakan `adguard --archive AdGuardHome_linux_arm64.tar.gz --sha256 HASH` dengan arsip rilis resmi AdguardTeam/AdGuardHome. Cocokkan semua hash arsip dengan sumber rilis tepercaya secara independen. Setelah instalasi binary, jalankan `sudo /opt/AdGuardHome/AdGuardHome -s install` dan wizard lokal pada jaringan terlindungi. Batasi UI, tentukan sandi unik, pilih interface DNS LAN. Pastikan tidak ada DHCP lain sebelum mengaktifkan DHCP. Pertahankan subnet, gateway, lease dan reservasi yang sudah ada. Tidak ada proses pengambilalihan DHCP otomatis.
 

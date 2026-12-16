@@ -26,6 +26,7 @@ import deploy
 import schedules
 import capacity
 import cctv
+import localdns
 
 sys.path.pop(0)
 
@@ -106,11 +107,7 @@ def version():
 
 
 def listeners():
-    return {
-        int(x.split()[4].rsplit(":", 1)[-1])
-        for x in capture("ss", "-Hlnut").splitlines()
-        if x.split()[4].rsplit(":", 1)[-1].isdigit()
-    }
+    return localdns.Listeners(capture("ss", "-Hlnutp"))
 
 
 def installed(pkg):
@@ -146,7 +143,11 @@ def audit():
     if shutil.which("ss"):
         busy = listeners()
         for port, name in PORTS.items():
-            print(port, name, "terpakai" if port in busy else "bebas")
+            print(
+                port,
+                name,
+                ", ".join(str(row) for row in busy.rows if row.port == port) or "bebas",
+            )
     if Path("/run/systemd/system").is_dir():
         for service in SERVICES:
             print(service, capture("systemctl", "is-active", service, optional=True))
@@ -406,11 +407,13 @@ def drive(plan, uuid, user=None):
     plan.checks.append(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
 
 
-def dns_config(raw, lists, exceptions=False):
+def dns_config(raw, lists, exceptions=False, bind_hosts=None):
     import yaml
 
     cfg = yaml.safe_load(raw)
     dns = cfg["dns"]
+    if bind_hosts:
+        dns["bind_hosts"] = bind_hosts
     need(not dns.get("upstream_dns_file"), "Upstream file aktif")
     old = dns.get("upstream_dns", [])
     need(isinstance(old, list), "Skema DNS tidak didukung")
@@ -526,8 +529,10 @@ def dns_config(raw, lists, exceptions=False):
     return result
 
 
-def free_port(port, busy, target):
-    need(port not in busy or Path(target).is_file(), f"Port {port} sudah terpakai")
+def free_port(port, busy, target, addr="*", owner=None):
+    localdns.check(
+        busy, addr, port, ("tcp",), owner if Path(target).is_file() else None
+    )
 
 
 def nginx_workers(raw):
@@ -539,7 +544,7 @@ def nginx_workers(raw):
 
 def site(plan, name, addr, port, root, busy, extra=""):
     path = f"/etc/nginx/conf.d/all-ai-{name}.conf"
-    free_port(port, busy, path)
+    free_port(port, busy, path, addr, "nginx")
     need(
         re.fullmatch("/[a-zA-Z0-9_./-]+", root) and Path(root).resolve() == Path(root),
         "Webroot tidak aman",
@@ -608,8 +613,26 @@ def checked(path, sha):
     return data
 
 
-def modules(plan, args, names, busy):
-    addr = str(ipaddress.IPv4Address(args.bind))
+def unbound_plan(plan, busy):
+    dest = localdns.FRAGMENT
+    localdns.check_unbound(busy)
+    for p in dest.parent.parent.glob("**/*.conf"):
+        if p != dest:
+            need(
+                not re.search(
+                    r"(?m)^\s*(interface|port|forward-zone)\s*:", p.read_text()
+                ),
+                f"Konflik: {p}",
+            )
+    plan.managed(
+        dest,
+        (HERE / "unbound.conf").read_bytes(),
+        prior=("8e18e70f8c840df3c01ca0b0e46cae0fc8b7f45de5da55254f53088126c75289",),
+    )
+
+
+def local_address(value):
+    addr = str(ipaddress.IPv4Address(value))
     need(
         ipaddress.ip_address(addr).is_private and addr != "0.0.0.0", "Gunakan IP lokal"
     )
@@ -623,6 +646,11 @@ def modules(plan, args, names, busy):
             ),
             "IP tidak ditemukan",
         )
+    return addr
+
+
+def modules(plan, args, names, busy):
+    addr = local_address(args.bind)
     if names & {"nginx", "nes", "ariang"}:
         main = Path("/etc/nginx/nginx.conf")
         if main.is_file() and capacity.memory()["MemTotal"] <= 2048:
@@ -634,22 +662,14 @@ def modules(plan, args, names, busy):
     if "drive" in names:
         drive(plan, args.uuid, getattr(args, "user", None))
     if "unbound" in names:
-        dest = "/etc/unbound/unbound.conf.d/all-ai.conf"
-        free_port(5335, busy, dest)
-        for p in Path("/etc/unbound").glob("**/*.conf"):
-            if str(p) != dest:
-                need(
-                    not re.search(
-                        r"(?m)^\s*(interface|port|forward-zone)\s*:", p.read_text()
-                    ),
-                    f"Konflik: {p}",
-                )
-        plan.managed(
-            dest,
-            (HERE / "unbound.conf").read_bytes(),
-            prior=("8e18e70f8c840df3c01ca0b0e46cae0fc8b7f45de5da55254f53088126c75289",),
-        )
-        plan.checks.append(["unbound-checkconf"])
+        localdns.protect(sys.modules[__name__], plan)
+        unbound_plan(plan, busy)
+        # On Jammy the first ExecStartPre creates root.key. Validate the
+        # complete config after start if package auto-start was suppressed.
+        if localdns.GUARD.exists() and not Path("/var/lib/unbound/root.key").exists():
+            plan.checks.append(["unbound-checkconf", "-o", "port"])
+        else:
+            plan.checks.append(["unbound-checkconf"])
     if "adguard" in names:
         if AGH.exists():
             need(
@@ -658,14 +678,16 @@ def modules(plan, args, names, busy):
             )
             need(
                 capture("systemctl", "is-active", "AdGuardHome", optional=True)
-                == "inactive",
+                in ("inactive", "failed"),
                 "Hentikan AdGuardHome dalam jendela pemeliharaan",
             )
             need(dns_ready(), "Resolver belum siap")
+            raw = AGH.read_text()
+            hosts = localdns.adguard(raw, busy, getattr(args, "dns_bind", None))
             plan.add(
                 AGH,
                 dns_config(
-                    AGH.read_text(), args.blocklists, getattr(args, "exceptions", False)
+                    raw, args.blocklists, getattr(args, "exceptions", False), hosts
                 ),
                 replace=True,
             )
@@ -680,7 +702,8 @@ def modules(plan, args, names, busy):
                 ]
             )
         else:
-            need(not {53, 3000} & busy, "Port 53 atau 3000 terpakai")
+            localdns.check(busy, "*", 3000, ("tcp",))
+            localdns.check(busy, addr, 53)
             need(
                 args.archive,
                 "Berikan --archive AdGuardHome_linux_arm64.tar.gz dan --sha256",
@@ -774,7 +797,7 @@ def modules(plan, args, names, busy):
                 or "P910ND_START=1" not in raw.splitlines()
             ):
                 need(
-                    9100 not in busy
+                    not localdns.tcp_busy(busy, 9100)
                     and capture("systemctl", "is-enabled", "jetdirect", optional=True)
                     != "enabled",
                     "JetDirect lain sudah ada",
@@ -796,7 +819,7 @@ def modules(plan, args, names, busy):
                     replace=True,
                 )
                 plan.checks.append(["sh", "-n", str(p)])
-        elif 9100 in busy:
+        elif localdns.tcp_busy(busy, 9100):
             print("JetDirect sudah terikat, jangan aktifkan listener kedua")
         plan.checks.append(["cupsd", "-t"])
         plan.checks.append(["scanimage", "--version"])
@@ -894,7 +917,7 @@ LoadCredential=owner:/etc/all-ai/owner""",
         )
     if "downloader" in names:
         user = account(args.user)
-        free_port(6800, busy, SYSTEM + "ai-aria2.service")
+        free_port(6800, busy, SYSTEM + "ai-aria2.service", "127.0.0.1", "aria2c")
         plan.managed(
             "/usr/local/bin/ai-download",
             (HERE / "download").read_bytes(),
@@ -1006,19 +1029,25 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
             if not installed("pipewire-pulse"):
                 wanted.extend(["pipewire", "pipewire-pulse", "wireplumber"])
     missing = [p for p in wanted if not installed(p)]
+    if "unbound" in names:
+        localdns.check_unbound(busy)
     for pkg, ports in [
         ("nginx", {80}),
         ("cups", {631}),
         ("samba", {139, 445}),
-        ("unbound", {53}),
         ("p910nd", {9100}),
     ]:
-        if pkg in missing and busy & ports:
+        if pkg not in missing:
+            continue
+        try:
+            for port in ports:
+                localdns.check(busy, "*", port, ("tcp",))
+        except ValueError as exc:
             if pkg == "p910nd":
                 print("Pertahankan JetDirect aktif")
                 missing.remove(pkg)
             else:
-                raise ValueError(f"Port default {pkg} terpakai")
+                raise ValueError(f"Port default {pkg} terpakai. {exc}") from exc
     if "cloudflared" in missing and Path("/usr/local/bin/cloudflared").exists():
         raise ValueError(
             "Cloudflared manual sudah ada. Pertahankan binary dan konfigurasi lama"
@@ -1045,8 +1074,21 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
         )
     capacity.packages(report, capture, names, apply or budget_only)
     if apply:
-        run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)
-        need(all(installed(p) for p in missing), "Paket tidak lengkap")
+
+        def install():
+            run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)
+            need(all(installed(p) for p in missing), "Paket tidak lengkap")
+
+        if "unbound" in missing or re.search(
+            r"(?m)^(?:Inst|Conf) unbound(?::\S+)?(?:\s|$)", report
+        ):
+            need(
+                "unbound" in names,
+                "APT akan mengonfigurasi Unbound. Jalankan --install unbound dahulu.",
+            )
+            localdns.install_package(sys.modules[__name__], busy, install)
+        else:
+            install()
 
 
 def shinobi(apply):
@@ -1059,8 +1101,11 @@ def shinobi(apply):
     if not apply:
         print("Interaktif", SHINOBI, SHASUM)
         return
+    busy = listeners()
+    for port in (3306, 8080):
+        localdns.check(busy, "*", port, ("tcp",))
     need(
-        not Path("/var/lib/mysql/mysql").exists() and not {3306, 8080} & listeners(),
+        not Path("/var/lib/mysql/mysql").exists(),
         "Shinobi: database atau port aktif, tinjau manual",
     )
     need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")
@@ -1181,15 +1226,21 @@ def sources(plan, names, apply):
         )
 
 
-def dns_ready():
+def dns_ready(host="127.0.0.1", port=5335):
+    return all(dns_query(host, port, proto) for proto in ("+notcp", "+tcp"))
+
+
+def dns_query(host, port, proto):
     output = capture(
         "dig",
         "+short",
         "+time=3",
         "+tries=1",
-        "@127.0.0.1",
+        proto,
+        "+ignore",
+        "@" + host,
         "-p",
-        "5335",
+        str(port),
         "example.org",
         "A",
         optional=True,
@@ -1469,7 +1520,8 @@ def main():
         missing = [
             p
             for p in packages(names)
-            if not installed(p) and not (p == "p910nd" and 9100 in busy)
+            if not installed(p)
+            and not (p == "p910nd" and localdns.tcp_busy(busy, 9100))
         ]
         need(not missing, "Jalankan --prepare lebih dulu: " + ", ".join(missing))
     if "shinobi" in names:

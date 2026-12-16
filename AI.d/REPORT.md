@@ -8,6 +8,18 @@ Profil perangkat dari revisi 3816321 dengan koreksi urutan pemasangan. Profil ya
 
 **Keputusan pemasangan.** Paket profil lengkap hasil simulasi muat dalam anggaran awal, dengan margin sekitar 333 MiB di luar cadangan dan ruang kerja. Instalasi vendor Shinobi dan puncak RAM saat seluruh aplikasi berjalan bersamaan belum dapat dipastikan. Pada STB ini, tinjau tahap Shinobi secara terpisah sebelum menjalankannya. [Langkah pemasangan dan rollback](README.md#profil-fiberhome-hg680p).
 
+### Regresi DNS pada HG680P 1 GB
+
+Pemilik melaporkan instalasi berhenti setelah penambahan sumber vendor. Pada unit ini RAM total 803 MiB, tersedia 576 MiB dan root tersisa 4263 MiB. NetworkManager mengelola file biasa `/etc/resolv.conf` dengan `nameserver 8.8.8.8`. `systemd-resolved` memakai TCP dan UDP `127.0.0.53:53`. Profil ini terpisah dari unit 1,8 GiB di atas.
+
+Pemeriksaan lama menolak semua pemakai port 53. Pemeriksaan baru membaca alamat termasuk scope, protokol dan nama proses dari `ss -Hlnutp`. Unbound memerlukan TCP dan UDP `127.0.0.1:5335`. AdGuard memeriksa TCP 3000 untuk wizard dan bind DNS sesuai YAML. Jika wildcard berpotensi menimpa stub, penggantian dengan IP LAN memerlukan persetujuan. Pemilik tak terbaca pada socket yang bertumpang tindih tidak dianggap aman. [Panduan mengulang instalasi](README.md#melanjutkan-instalasi-hg680p-1-gb).
+
+* Paket Jammy ARM64 `unbound 1.13.1-1ubuntu5` diperiksa dari arsip Ubuntu. `postinst` bisa me-restart unit. Konfigurasi induk memuat `unbound.conf.d/*.conf`, helper dapat mendaftarkan loopback tanpa nomor port, dan kunci DNSSEC disiapkan saat layanan dimulai. ALL-AI menyiapkan pengaman systemd, `RESOLVCONF=false` dan fragmen 5335 sebelum APT. Pengaman tetap ada selama pemulihan konfigurasi instalasi baru. Tidak ada perubahan pada resolver host.
+* 17 tes di `test_dns.py` mencakup kondisi RAM, root, stub, resolver biasa, vendor yang sudah tersedia, dry-run, konflik TCP/UDP termasuk wildcard dan pemilik tidak diketahui, izin penggantian bind, konfigurasi kustom, kegagalan APT, kegagalan validasi, rollback dan pengulangan. Pengujian menggunakan file sementara serta tiruan APT, systemd, socket dan hasil kueri.
+* Simulasi APT khusus paket Unbound dan dependensi AdGuard pada indeks Jammy ARM64 dengan status dpkg kosong menghasilkan 94 paket, 0 upgrade dan 0 penghapusan. Rangkaian penuh tetap 588 paket. Pengujian tidak memasang paket ke STB.
+* Di QEMU, binary Jammy ARM64 `unbound-checkconf` menerima konfigurasi uji. Ekspresi pengaman menolak port default dan menerima 5335. Unbound 1.13.1 merespons dua kueri lokal ke `127.0.0.1:5335` lewat UDP dan TCP menggunakan record statis `192.0.2.1`. Uji memakai direktori sementara, kunci root uji dari paket dns-root-data, kontrol jarak jauh nonaktif dan identitas pengguna uji. Koneksi TLS keluar ditolak di lingkungan ini. Validasi Quad9 dan DNSSEC eksternal masih terbuka. Binary resmi AdGuard Home v1.0.2 ARM64 menerima contoh YAML hasil migrasi melalui `--check-config`. Contoh tanpa akun hanya dipakai untuk validasi dan tidak dijalankan sebagai layanan.
+* `systemd-analyze --user verify` menerima drop-in pada salinan unit Jammy dengan executable paket diganti untuk verifikasi sintaks di host. Belum ada boot atau transaksi dpkg nyata di Armbian. Pada perangkat, periksa stub dan DNS sistem selama pemasangan, kueri LAN, wizard, akses TCP 853, restart sesudah reboot, kegagalan terkontrol dan pengulangan. Jangan menyimpulkan stabilitas fisik dari simulasi.
+
 ### Regresi urutan Shinobi dan Tailscale
 
 Pemilik melaporkan installer resmi Shinobi pernah gagal pada HG680P yang sudah dipasangi Tailscale. Skrip ALL asli juga menempatkan Shinobi lebih dahulu. Penyebab kegagalan belum dikonfirmasi di perangkat. Enam tahap terakhir ALL-AI kini **Speedtest → Cloudflared → Shinobi → Tailscale → REFRESH → Telegram**. Installer resmi Shinobi tetap utuh.
@@ -53,7 +65,7 @@ Untuk Shinobi, mulai pengujian dengan satu kamera dan stream yang dapat direkam 
 
 ### Hasil revisi HG680P
 
-* Enam rangkaian berjumlah **118 tes** (15 + 9 + 13 + 38 + 24 + 19) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
+* Tujuh rangkaian berjumlah **135 tes** (15 + 9 + 13 + 38 + 24 + 19 + 17) lulus di Debian x86_64 dan lulus ulang pada Python 3.10 ARM64 Jammy melalui QEMU. Termasuk skenario NTFS, ntfs3, fuseblk, HDD idle, ZRAM, suhu, RAM, kapasitas APT, sumber media salah, penolakan dan pemulihan pengaman CCTV. Pengujian mount, atribut dan data perangkat menggunakan tiruan.
 * bash -n, ShellCheck untuk skrip ALL-AI, audit, wizard pseudo-terminal, nginx -t, unbound-checkconf, testparm Samba 4.17.12 dengan direktori uji, audio virtual, rotasi dan autoclean terisolasi lulus. Verifikasi systemd mode user mencakup enam unit sebelumnya dan ai-cctv.service dengan UUID uji. Opsi findmnt dan mount dikonfirmasi tersedia pada util-linux Jammy ARM64. Tidak ada aktivasi kamera atau bind mount sungguhan.
 * REFRESH memeriksa kapasitas dan suhu HDD hanya pada I/O aktif yang terdeteksi dan status daya aktif. Pembacaan dapat dilewati pada USB bridge yang tidak mengekspos indikator ini. Pastikan perilaku sleep melalui pengamatan fisik. Log pada ZRAM terverifikasi mendapat ambang rendah 20% dan jeda tulis privat di bawah 5 MiB. Tidak ada perubahan ZRAM, hardware, kernel, DTB, bootloader, governor, installer Shinobi atau menu Telegram.
 * Sebelum menerima untuk produksi, uji reboot dengan HDD terpasang dan tanpa HDD pada sistem uji. Konfirmasi folder rekaman dasar kosong dan terkunci ketika bind tidak tersedia. Uji izin NTFS, UUID salah, ruang menipis, pemulihan mount, tujuan kamera kustom dan penyimpanan tambahan. Hanya jalur standar yang ditangani guard. Pastikan unduhan tidak jatuh ke root. Periksa I/O eMMC, antrean cetak, log, data dan stabilitas selama minimal 24 jam. Hasil ini belum memvalidasi operasi 24/7.
@@ -106,6 +118,7 @@ shellcheck ALL-AI AI.d/moc432 AI.d/download AI.d/refresh
 /usr/bin/python3 -B AI.d/test_deploy.py
 /usr/bin/python3 -B AI.d/test_adaptive.py
 /usr/bin/python3 -B AI.d/test_hg680p.py
+/usr/bin/python3 -B AI.d/test_dns.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
