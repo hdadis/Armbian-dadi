@@ -74,6 +74,7 @@ set -Eeuo pipefail
 umask 077
 check_python=$(command -v python3 || true)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export SYSTEMD_PAGER=cat
 export TZ=Asia/Jakarta OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 unset PYTHONHOME PYTHONPATH BASH_ENV
 A=/opt/ai-native
@@ -834,7 +835,7 @@ def atomic(path, data):
         os.close(fd)
 
 
-def configure():
+def configure(draft=None):
     print("""Enter = pertahankan, - = kosongkan. Pisahkan daftar dengan koma.
 RPM/RPD adalah batas gabungan seluruh key (sesuaikan dengan kuota proyek).
 ADMIN_ID wajib untuk grup. DRIVE_PARENT_ID adalah ID induk folder OCR.
@@ -849,6 +850,19 @@ SMB_SHARE opsional //server/share/subdir untuk Property, mengesampingkan PROPERT
         x = (getpass.getpass if hide else input)(f"{k} [{label}] > ").strip()
         if x:
             C[k] = "" if x == "-" else x
+    validate_config(C)
+    if draft is not None:
+        atomic(draft, json.dumps(C, indent=2).encode())
+        return
+    save_config(C)
+
+
+def validate_config(cfg):
+    if not isinstance(cfg, dict) or not DEFAULT.keys() <= cfg.keys():
+        sys.exit("Konfigurasi tidak lengkap")
+    for k, v in cfg.items():
+        if not isinstance(v, str) or any(ch in v for ch in ("\r", "\n", "\0")):
+            sys.exit("Nilai harus berupa teks satu baris untuk " + k)
     for k, p in dict(
         GEMINI_MODEL=r"[\w.-]+",
         CHAT_ID="-?[0-9]+",
@@ -863,34 +877,46 @@ SMB_SHARE opsional //server/share/subdir untuk Property, mengesampingkan PROPERT
         ZRAM="auto|off",
         PROPERTY_HOUR=r"[01]?\d|2[0-3]",
     ).items():
-        if C[k] and not re.fullmatch(p, C[k]):
+        if cfg[k] and not re.fullmatch(p, cfg[k]):
             sys.exit("Invalid " + k)
-    if not C["GEMINI_MODEL"] or not C["TARGET_DIR"] or not C["ZRAM"]:
+    if not cfg["GEMINI_MODEL"] or not cfg["TARGET_DIR"] or not cfg["ZRAM"]:
         sys.exit("Model, TARGET_DIR, ZRAM wajib")
-    if C["CHAT_ID"].startswith("-") and not C["ADMIN_ID"]:
+    if cfg["CHAT_ID"].startswith("-") and not cfg["ADMIN_ID"]:
         sys.exit("Isi ADMIN_ID")
-    if C["TARGET_HOST"] and not C["TARGET_USER"]:
+    if cfg["TARGET_HOST"] and not cfg["TARGET_USER"]:
         sys.exit("Isi TARGET_USER")
-    for (
-        k
-    ) in "RPM RPD AREA_RADIUS_M MAX_BULAN JARAK_ANTAR_FOTO_M FOTO_PER_REQUEST MAX_FOTO_PER_RUN JEDA_DETIK".split():
-        if not C[k].isdigit() or int(C[k]) < 1:
+    limits = "RPM RPD AREA_RADIUS_M MAX_BULAN JARAK_ANTAR_FOTO_M FOTO_PER_REQUEST MAX_FOTO_PER_RUN JEDA_DETIK"
+    for k in limits.split():
+        if not cfg[k].isdigit() or int(cfg[k]) < 1:
             sys.exit("Invalid " + k)
-    if int(C["FOTO_PER_REQUEST"]) > 6:
+    if int(cfg["FOTO_PER_REQUEST"]) > 6:
         sys.exit("Maksimum 6 foto per batch")
-    if C["SMB_SHARE"] and (
-        not re.fullmatch(r"//[\w.-]+/[\w./-]+", C["SMB_SHARE"])
-        or not C["SMB_USER"]
-        or not C["SMB_PASSWORD"]
+    if cfg["SMB_SHARE"] and (
+        not re.fullmatch(r"//[\w.-]+/[\w./-]+", cfg["SMB_SHARE"])
+        or not cfg["SMB_USER"]
+        or not cfg["SMB_PASSWORD"]
     ):
         sys.exit("Periksa SMB_SHARE/USER/PASSWORD")
-    if C["PROPERTY_DIR"] and not C["PROPERTY_DIR"].startswith("/"):
+    if cfg["PROPERTY_DIR"] and not cfg["PROPERTY_DIR"].startswith("/"):
         sys.exit("Gunakan path absolut")
-    if any(x and not x.strip().startswith("https://") for x in C["PROPERTY_URLS"].split(",")):
+    if any(x and not x.strip().startswith("https://") for x in cfg["PROPERTY_URLS"].split(",")):
         sys.exit("HTTPS saja")
+
+
+def read_draft(path):
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        sys.exit(f"JSON tidak valid di baris {exc.lineno}, kolom {exc.colno}")
+    validate_config(data)
+    return data
+
+
+def save_config(cfg):
+    validate_config(cfg)
     if CONFIG.exists() and HOME.exists():
         old = json.loads(CONFIG.read_text())
-        if any(C[k] != old.get(k) for k in ("TELEGRAM_TOKEN", "CHAT_ID", "DRIVE_PARENT_ID")):
+        if any(cfg[k] != old.get(k) for k in ("TELEGRAM_TOKEN", "CHAT_ID", "DRIVE_PARENT_ID")):
             # Configuring runs as root; read state only through the service account.
             import subprocess
 
@@ -908,7 +934,7 @@ SMB_SHARE opsional //server/share/subdir untuk Property, mengesampingkan PROPERT
                     ],
                     check=True,
                 )
-    atomic(CONFIG, json.dumps(C, indent=2).encode())
+    atomic(CONFIG, json.dumps(cfg, indent=2).encode())
 
 
 def keys():
@@ -1039,7 +1065,16 @@ def gemini(parts, model=None, search=False):
 
 
 if __name__ == "__main__":
-    configure()
+    if len(sys.argv) == 1:
+        configure()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--draft":
+        configure(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--check":
+        read_draft(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--apply":
+        save_config(read_draft(Path(sys.argv[2])))
+    else:
+        sys.exit(2)
 AI_CODE_END
     cat >"$dest/denah.py" <<'AI_CODE_END'
 import argparse
@@ -4690,8 +4725,9 @@ PY
 }
 hardware(){
     ram=$(awk '/MemTotal:/{print int($2/1024)}' /proc/meminfo)
-    cpu=$(nproc)
-    echo "RAM $ram MiB • $cpu CPU • $(dpkg --print-architecture) • $(uname -r)"
+    # nproc honors OMP_NUM_THREADS=1 and would undercount the hardware.
+    cpu=$(getconf _NPROCESSORS_ONLN || nproc --all)
+    echo "RAM $ram MiB • $cpu CPU online • $(dpkg --print-architecture) • $(uname -r)"
     if [[ -r /proc/device-tree/model ]]; then tr -d '\000' </proc/device-tree/model; echo; fi
     lsblk -o NAME,TYPE,SIZE,ROTA,MOUNTPOINT
     swapon --show
@@ -4925,6 +4961,7 @@ install_native(){
     verify "$new"
     old=$(readlink -f "$L" || true)
     if [[ -f $L/apps.py ]]; then
+        "$P" -B "$new/core.py" --check "$E/config.json"
         stop_all
         trap 'activate' EXIT
         snapshot
@@ -5040,6 +5077,7 @@ usage(){
     cat <<'HELP'
 bash AI-Native.sh check | selftest (offline, sesudah dependensi dipasang)
 sudo ai audit | status | config | restart | logs | doctor [online] | retry [job ID]
+sudo ai config nano   (edit salinan privat, cek sebelum diterapkan)
 sudo ai backup | restore NAMA.tar.gz | rollback | update /path/AI-Native.sh
 sudo ai cleanup [all] | refresh-web | restart-dns | clean-yt | clean-emmc
 sudo ai denah [--sumber osm|auto|gemini] -- "-6.38,106.74" 4
@@ -5054,6 +5092,55 @@ Gunakan satu host per folder OCR, hanya satu Database_Invoice.xlsx di OCR.
 OAuth Google Drive pribadi dengan izin drive untuk membaca file yang diunggah manual.
 Jangan edit Excel selama pemrosesan. Simpan salinan terpisah sebelum migrasi.
 HELP
+}
+admin_lock(){
+    exec 9>>/run/ai-native-admin.lock
+    flock -n 9 || die 'Manajemen sedang berjalan. Periksa jobs -l dan sudo fuser -v /run/ai-native-admin.lock. Jangan hapus lock.'
+}
+config_exit(){
+    local rc=$?
+    trap - EXIT
+    if [[ $config_phase == applying ]]; then
+        echo "Penerapan gagal. Memulihkan konfigurasi sebelumnya." >&2
+        install -m640 -g ai-native "$config_dir/original" "$E/config.json.previous"
+        mv -f "$E/config.json.previous" "$E/config.json"
+    fi
+    rm -rf -- "$config_dir"
+    if [[ $config_phase != editing ]]; then activate; fi
+    exit "$rc"
+}
+edit_config(){
+    # No service downtime or administration lock while waiting for terminal input.
+    config_dir=$(mktemp -d /run/ai-native-edit.XXXXXXXX)
+    config_phase=editing
+    trap config_exit EXIT
+    cp "$E/config.json" "$config_dir/original"
+    local draft="$config_dir/config.json" release
+    release=$(readlink -f "$L")
+    case ${1:-} in
+        nano)
+            command -v nano >/dev/null || die 'Nano belum terpasang. Gunakan sudo ai config.'
+            cp "$config_dir/original" "$draft"
+            nano "$draft" ;;
+        '') "$P" -B "$release/core.py" --draft "$draft" ;;
+        *) die 'Gunakan ai config atau ai config nano' ;;
+    esac
+    "$P" -B "$release/core.py" --check "$draft"
+    admin_lock
+    [[ $(readlink -f "$L") == "$release" ]] || die 'Versi aplikasi sudah berubah. Buka ulang konfigurasi.'
+    cmp -s "$E/config.json" "$config_dir/original" || die 'Konfigurasi telah berubah di sesi lain. Buka ulang konfigurasi.'
+    if cmp -s "$draft" "$config_dir/original"; then
+        echo 'Tidak ada perubahan. Layanan tetap berjalan.'
+        return 0
+    fi
+    config_phase=stopping
+    stop_all
+    snapshot
+    config_phase=applying
+    "$P" -B "$release/core.py" --apply "$draft"
+    activate
+    config_phase=editing
+    echo 'Konfigurasi diterapkan.'
 }
 entry=$(basename "$0")
 case $entry in
@@ -5126,6 +5213,49 @@ class Tests(unittest.TestCase):
             core.configure()
         self.assertEqual(json.loads(core.CONFIG.read_bytes())["GEMINI_KEYS"], "a,b")
         self.assertEqual(core.CONFIG.stat().st_mode & 511, 384)
+
+    def test_config_staging(self):
+        original = root / "initial.json"
+        draft = root / "draft.json"
+        original.write_text(json.dumps(core.C))
+        with patch.object(core, "CONFIG", original), patch.dict(core.C), patch(
+            "builtins.input", side_effect=lambda prompt: "7" if prompt.startswith("PROPERTY_HOUR ") else ""
+        ), patch("getpass.getpass", return_value=""):
+            core.configure(draft)
+            self.assertEqual(json.loads(original.read_text())["PROPERTY_HOUR"], "")
+            self.assertEqual(draft.stat().st_mode & 511, 384)
+            core.save_config(core.read_draft(draft))
+            applied = json.loads(original.read_text())
+            self.assertEqual(applied["PROPERTY_HOUR"], "7")
+            self.assertEqual(applied["GEMINI_KEYS"], "a,b")
+
+    def test_cancel_config(self):
+        draft = root / "cancelled.json"
+        with patch("getpass.getpass", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            core.configure(draft)
+        self.assertFalse(draft.exists())
+
+    def test_reject_invalid_config(self):
+        for changes in (dict(PROPERTY_HOUR="24"), dict(SMB_SHARE="user"),
+                        dict(CHAT_ID="-12", ADMIN_ID=""), dict(RPM=3), dict(RPD="0"),
+                        dict(CLOUD_TOKEN="one\ntwo")):
+            with self.assertRaises(SystemExit):
+                core.validate_config(dict(core.C, **changes))
+        with self.assertRaises(SystemExit):
+            core.validate_config({})
+
+    def test_queue_after_reopen(self):
+        o.enqueue(self.con, "pending", "telegram", "test.pdf", "file")
+        self.con.execute("UPDATE jobs SET state='notify', payload=?, note='Tersimpan'", (j["payload"],))
+        self.con.close()
+        self.con = core.db()
+        d = Mock()
+        d.read.return_value = ("book", {}, b"workbook")
+        with patch.object(o, "send") as send:
+            o.drain(self.con, d)
+        send.assert_called_once()
+        d.commit.assert_not_called()
+        self.assertEqual(self.con.execute("SELECT state FROM jobs").fetchone()[0], "done")
 
     def test_book(self):
         old = Workbook()
@@ -5483,9 +5613,7 @@ esac
 (( EUID==0 )) || die 'Jalankan dengan sudo'
 cd /
 case $cmd in
-    install|backup|restore|config|restart|rollback|legacy)
-        exec 9>/run/ai-native-admin.lock
-        flock -n 9 || die 'Manajemen sedang berjalan';;
+    install|backup|restore|restart|rollback|legacy) admin_lock ;;
 esac
 case "$cmd" in
     install) install_native ;;
@@ -5494,14 +5622,11 @@ case "$cmd" in
         [[ ${1:-} == /* && -f $1 ]] || die 'Berikan path absolut installer lokal'
         bash -n "$1"
         exec /bin/bash "$1" install ;;
-    restart) stop_all; activate ;;
-    config)
+    restart)
+        "$P" -B "$L/core.py" --check "$E/config.json"
         stop_all
-        trap 'activate' EXIT
-        snapshot
-        "$P" -B "$L/core.py"
-        trap - EXIT
         activate ;;
+    config) edit_config "$@" ;;
     status|doctor)
         hardware
         app "$cmd" "$@"
