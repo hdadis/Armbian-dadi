@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# ALL-AI — tahap 1 / preview. Tidak menggantikan ALL.
+# Default: audit read-only. --prepare: install paket dasar yang tersedia.
+# Belum merupakan installer lengkap; jangan gunakan sebagai pengganti ALL.
+set -Eeuo pipefail
+export LC_ALL=C
+mode=${1:---audit}
+case "$mode" in --audit|--prepare|--help) ;; *) echo "Mode tidak dikenal"; exit 2;; esac
+if [[ "$mode" == --help ]]; then
+  echo "bash ALL-AI [--audit|--prepare]"
+  echo "Audit default tidak mengubah sistem. Prepare hanya memasang paket dasar."
+  exit 0
+fi
+echo "=== ALL-AI preview: inventaris sistem ==="
+cat /etc/os-release
+uname -m
+if [[ -r /etc/armbian-release ]]; then cat /etc/armbian-release; fi
+free -h
+df -h /
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT
+findmnt -T /mnt/External || true
+echo "=== Service ==="
+for svc in unbound AdGuardHome smbd nmbd cups nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql; do
+  printf '%-20s ' "$svc"
+  systemctl is-active "$svc" || true
+done
+echo "=== Port ==="
+ss -lntu
+echo "=== Audio ==="
+command -v mocp || true
+command -v pactl || true
+command -v wpctl || true
+echo "=== Paket dasar ==="
+packages=(curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg)
+for pkg in "${packages[@]}"; do
+  dpkg-query -W -f='${Package} ${Status}\n' "$pkg" 2>/dev/null || true
+done
+[[ "$mode" == --prepare ]] || exit 0
+[[ $EUID -eq 0 ]] || { echo "Gunakan sudo untuk --prepare"; exit 1; }
+[[ -r /etc/armbian-release ]] || { echo "Bukan Armbian; dibatalkan"; exit 1; }
+exec 9>/run/all-ai.lock
+flock -n 9 || { echo "Installer sedang berjalan"; exit 1; }
+apt-get update
+# Simulasi dulu; jangan izinkan penghapusan paket.
+apt-get -s --no-remove install --no-install-recommends "${packages[@]}"
+apt-get -y --no-remove install --no-install-recommends "${packages[@]}"
+echo "Paket dasar selesai. Konfigurasi aplikasi belum diterapkan."
+echo "Shinobi, data eksternal, DNS, audio dan script asli tidak diubah."
