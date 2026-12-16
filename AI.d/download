@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin
+(( EUID != 0 )) || { echo "Gunakan akun pengguna biasa"; exit 1; }
+umask 077
+dest=/mnt/External/Downloads/IDM
+cd -P -- "$dest"
+[[ "$PWD" == "$dest" && -w . ]] || exit 1
+# The current working directory pins the filesystem even on lazy unmount.
+read -r device fs < <(findmnt -nr -T . -o MAJ:MIN,FSTYPE)
+[[ "$device" != "$(findmnt -nr -T / -o MAJ:MIN)" ]] || exit 1
+case "$fs" in
+    nfs|nfs4|cifs|fuse.sshfs) ;;
+    ext4|xfs|btrfs|ntfs3|fuseblk|exfat)
+        parents=$(lsblk -sno TRAN "/dev/block/$device")
+        grep -qw usb <<<"$parents" || exit 1 ;;
+    *) exit 1 ;;
+esac
+free=$(df -Pk . | awk 'END {print $4}')
+(( free >= 2097152 )) || { echo 'Ruang kurang dari 2 GiB'; exit 1; }
+export TMPDIR=.
+case "${1:-}" in
+    check) exit 0 ;;
+    rpc)
+        [[ -s "$CREDENTIALS_DIRECTORY/aria.conf" ]] || exit 1
+        grep -Eq '^rpc-secret=[A-Za-z0-9_-]{32,}$' "$CREDENTIALS_DIRECTORY/aria.conf" || exit 1
+        ! grep -qvE '^rpc-secret=[A-Za-z0-9_-]{32,}$' "$CREDENTIALS_DIRECTORY/aria.conf" || exit 1
+        exec aria2c --dir=. --enable-rpc --rpc-listen-all=false \
+          --rpc-allow-origin-all=false --max-concurrent-downloads=2 --disk-cache=8M \
+          --no-file-allocation-limit=5M --allow-overwrite=false \
+          --conf-path="$CREDENTIALS_DIRECTORY/aria.conf" ;;
+esac
+[[ $# == 2 && "$2" =~ ^https?:// ]] || { echo 'ai-download video|mp3|m4a|file URL'; exit 2; }
+case "$1" in
+    file) exec aria2c --no-conf --dir=. --allow-overwrite=false -- "$2" ;;
+    video) args=() ;;
+    mp3|m4a) args=(-x --audio-format "$1") ;;
+    *) exit 2 ;;
+esac
+exec yt-dlp --ignore-config --no-cache-dir --no-overwrites --no-playlist \
+    --paths home:. --paths temp:. "${args[@]}" -- "$2"

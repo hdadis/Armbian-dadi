@@ -1,0 +1,1104 @@
+"""Armbian 24. Only the selected modules may write. See README.md."""
+
+import argparse
+import fcntl
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+STATE = Path("/var/backups/all-ai")
+EXT = Path("/mnt/External")
+AGH = Path("/opt/AdGuardHome/AdGuardHome.yaml")
+SYSTEM = "/etc/systemd/system/"
+PACKAGES = {
+    "base": "curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg",
+    "drive": "util-linux ntfs-3g",
+    "unbound": "unbound dnsutils ca-certificates",
+    "adguard": "python3-yaml ca-certificates dnsutils",
+    "samba": "samba smbclient",
+    "moc": "moc moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
+    "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
+    "nginx": "nginx",
+    "telegram": "python3 ca-certificates",
+    "cloudflared": "cloudflared",
+    "nes": "nginx",
+    "downloader": "aria2 yt-dlp ffmpeg",
+    "ariang": "nginx",
+    "speedtest": "speedtest",
+    "tailscale": "tailscale",
+    "shinobi": "git wget sudo",
+    "refresh": "",
+}
+SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2".split()
+PORTS = {
+    53: "DNS",
+    67: "DHCP",
+    80: "HTTP",
+    139: "SMB",
+    445: "SMB",
+    5335: "Unbound",
+    631: "CUPS",
+    3000: "AdGuard setup",
+    6800: "Aria2",
+    6880: "AriaNg",
+    8085: "NES",
+    8282: "Web",
+    9100: "JetDirect",
+    8080: "Shinobi",
+}
+SHINOBI = "https://cdn.shinobi.video/installers/shinobi-install.sh"
+SHASUM = "5ba67ee96e2efbe3e8e5215ba32f6ee601a28e1acc07eda83c15b82654064e0e"
+
+
+def need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def capture(*args, optional=False):
+    p = sp.run(args, text=True, stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=45)
+    if p.returncode and not optional:
+        raise ValueError(f"{args[0]} gagal ({p.returncode})")
+    return p.stdout.strip()
+
+
+def run(*args):
+    sp.run(args, check=True)
+
+
+def version():
+    file = Path("/etc/armbian-release")
+    return (
+        next(
+            (
+                s[8:].strip("\"'")
+                for s in file.read_text().splitlines()
+                if s.startswith("VERSION=")
+            ),
+            "",
+        )
+        if file.exists()
+        else ""
+    )
+
+
+def listeners():
+    return {
+        int(x.split()[4].rsplit(":", 1)[-1])
+        for x in capture("ss", "-Hlnut").splitlines()
+        if x.split()[4].rsplit(":", 1)[-1].isdigit()
+    }
+
+
+def installed(pkg):
+    return (
+        capture("dpkg-query", "-W", "-f=${Status}", pkg, optional=True)
+        == "install ok installed"
+    )
+
+
+def audit():
+    print("Armbian", version() or "tidak terdeteksi", os.uname().machine)
+    for cmd in (
+        "ss",
+        "lsblk",
+        "findmnt",
+        "systemctl",
+        "apt-get",
+        "dpkg-query",
+        "pactl",
+        "wpctl",
+        "mocp",
+        "cloudflared",
+        "tailscale",
+        "speedtest",
+        "aria2c",
+        "yt-dlp",
+    ):
+        print(cmd, shutil.which(cmd) or "-")
+    if shutil.which("lsblk"):
+        print(capture("lsblk", "-o", "NAME,TYPE,TRAN,FSTYPE,SIZE,UUID,MOUNTPOINTS"))
+    print("Root MiB bebas", shutil.disk_usage("/").free // 2**20)
+    if shutil.which("ss"):
+        busy = listeners()
+        for port, name in PORTS.items():
+            print(port, name, "terpakai" if port in busy else "bebas")
+    if Path("/run/systemd/system").is_dir():
+        for service in SERVICES:
+            print(service, capture("systemctl", "is-active", service, optional=True))
+    for name, pkgs in PACKAGES.items():
+        print(
+            name,
+            "paket belum terpasang:",
+            " ".join(p for p in pkgs.split() if not installed(p)) or "-",
+        )
+    if AGH.is_file() and os.access(AGH, os.R_OK):
+        import yaml
+
+        cfg = yaml.safe_load(AGH.read_text())
+        print(
+            "DHCP aktif:",
+            cfg.get("dhcp", {}).get("enabled"),
+            "filter:",
+            len(cfg.get("filters", [])),
+            "upstream lokal:",
+            "127.0.0.1:5335" in cfg["dns"]["upstream_dns"],
+        )
+    for config, cmd in [
+        ("/etc/samba/smb.conf", ["testparm", "-s"]),
+        ("/etc/unbound/unbound.conf", ["unbound-checkconf"]),
+    ]:
+        if Path(config).exists() and shutil.which(cmd[0]):
+            print(
+                "Validasi (0=OK)",
+                config,
+                sp.run(cmd, stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode,
+            )
+    if Path("/etc/fstab").exists():
+        lines = entries(Path("/etc/fstab").read_text())
+        for col in (0, 1):
+            values = [r[col] for r in lines if r[col] not in ("none", "swap", "tmpfs")]
+            if len(set(values)) != len(values):
+                print("Cek duplikasi fstab kolom", col + 1)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def current(p):
+    need(not p.is_symlink() and p.parent.resolve() == p.parent, f"Symlink ditolak: {p}")
+    if not p.exists():
+        return None
+    need(p.is_file() and p.stat().st_nlink == 1, f"Bukan file tunggal: {p}")
+    return p.read_bytes()
+
+
+def atomic(p, data, mode, uid=0, gid=0):
+    with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            if os.geteuid() == 0:
+                os.fchown(f.fileno(), uid, gid)
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+            os.replace(temp, p)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def trusted(p):
+    for d in [p, *p.parents]:
+        if d.exists():
+            s = d.stat()
+            need(
+                not d.is_symlink() and s.st_uid == 0 and not s.st_mode & 0o022,
+                f"Direktori tidak aman: {d}",
+            )
+
+
+def rollback(folder):
+    rows = json.loads((folder / "manifest").read_text())
+    for row in rows:
+        p = Path(row["path"])
+        trusted(p.parent)
+        need(
+            digest(current(p)) in (row["new"], row["old"]),
+            f"File berubah, tinjau manual: {p}",
+        )
+        if row["old"]:
+            need(
+                digest((folder / row["key"]).read_bytes()) == row["old"], "Backup rusak"
+            )
+    for row in reversed(rows):
+        p = Path(row["path"])
+        if digest(current(p)) == row["old"]:
+            continue
+        if row["old"]:
+            atomic(p, (folder / row["key"]).read_bytes(), *row["attrs"])
+        else:
+            p.unlink()
+    print("Konfigurasi dipulihkan", folder.name)
+
+
+class Plan:
+    def __init__(self):
+        self.files = {}
+        self.checks = []
+
+    def add(self, path, data, mode=0o644, replace=False):
+        p = Path(path)
+        trusted(p.parent)
+        old = current(p)
+        if isinstance(data, str):
+            data = data.encode()
+        need(p not in self.files, "Tujuan ganda")
+        if old == data:
+            return
+        need(old is None or replace, f"Konfigurasi sudah ada, tidak ditimpa: {p}")
+        need(old is None or p.stat().st_uid == os.getuid(), f"Pemilik bukan root: {p}")
+        self.files[p] = (old, data, mode)
+
+    def commit(self):
+        if not self.files:
+            self.validate()
+            return
+        trusted(STATE)
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(dir=STATE, prefix="tx-"))
+        print("Backup/rollback:", folder.name, flush=True)
+        rows = []
+        for i, (p, (old, data, mode)) in enumerate(self.files.items()):
+            attrs = [mode, 0, 0]
+            if old is not None:
+                s = p.stat()
+                need(not os.listxattr(p), f"ACL/xattr, tinjau manual: {p}")
+                attrs = [stat.S_IMODE(s.st_mode), s.st_uid, s.st_gid]
+                atomic(folder / str(i), old, 0o600)
+            rows.append(
+                dict(
+                    key=str(i),
+                    path=str(p),
+                    attrs=attrs,
+                    old=digest(old),
+                    new=digest(data),
+                )
+            )
+        atomic(folder / "manifest", json.dumps(rows).encode(), 0o600)
+        try:
+            for row in rows:
+                p = Path(row["path"])
+                p.parent.mkdir(parents=True, exist_ok=True)
+                trusted(p.parent)
+                need(digest(current(p)) == row["old"], f"Berubah: {p}")
+                atomic(p, self.files[p][1], *row["attrs"])
+            self.validate()
+            if any(
+                str(p).startswith(SYSTEM) or str(p) == "/etc/fstab" for p in self.files
+            ):
+                run("systemctl", "daemon-reload")
+        except BaseException:
+            rollback(folder)
+            raise
+
+    def validate(self):
+        for cmd in self.checks:
+            capture(*cmd)
+
+
+def entries(text):
+    return [
+        r for line in text.splitlines() if len(r := line.partition("#")[0].split()) >= 2
+    ]
+
+
+def fstab(text, uuid, fs, aliases):
+    matches = []
+    for row in entries(text):
+        src = row[0].replace('"', "").replace("'", "")
+        same = src.lower() == ("UUID=" + uuid).lower() or src in aliases
+        if same or row[1] == str(EXT):
+            need(same and row[1] == str(EXT), "UUID atau mountpoint sudah digunakan")
+            matches.append(row)
+    need(len(matches) <= 1, "fstab ganda")
+    if matches:
+        return text
+    return (
+        text
+        + ("" if text.endswith("\n") else "\n")
+        + f"UUID={uuid} {EXT} {fs} defaults,nofail,noatime,nodev,nosuid,x-systemd.device-timeout=10s 0 0\n"
+    )
+
+
+def drive(plan, uuid):
+    need(uuid and re.fullmatch("[0-9A-Fa-f-]{4,64}", uuid), "Tentukan --uuid")
+    devices = capture(
+        "blkid", "-c", "/dev/null", "-t", "UUID=" + uuid, "-o", "device"
+    ).splitlines()
+    need(len(devices) == 1, "UUID tidak unik")
+    dev = devices[0]
+    need("usb" in capture("lsblk", "-sno", "TRAN", dev).split(), "Hanya USB")
+    fs = capture("blkid", "-o", "value", "-s", "TYPE", dev)
+    need(fs in ["ext4", "ntfs", "exfat", "xfs", "btrfs"], "Filesystem belum didukung")
+    need(EXT.resolve() == EXT and EXT.is_dir(), "Siapkan /mnt/External")
+    mounts = capture("findmnt", "-nro", "TARGET", "-S", dev, optional=True).splitlines()
+    need(
+        mounts == [str(EXT)]
+        or (not mounts and not EXT.is_mount() and not any(EXT.iterdir())),
+        "Mount berbeda atau berisi data",
+    )
+    aliases = {dev}
+    for row in entries(Path("/etc/fstab").read_text()):
+        src = row[0].replace('"', "").replace("'", "")
+        if src.startswith("/dev/") and os.path.realpath(src) == dev:
+            aliases.add(src)
+        if (
+            src.startswith(("LABEL=", "PARTLABEL=", "PARTUUID="))
+            and dev
+            in capture("blkid", "-t", src, "-o", "device", optional=True).splitlines()
+        ):
+            aliases.add(src)
+    plan.add(
+        "/etc/fstab",
+        fstab(
+            Path("/etc/fstab").read_text(),
+            uuid,
+            "ntfs-3g" if fs == "ntfs" else fs,
+            aliases,
+        ),
+        replace=True,
+    )
+    plan.checks.append(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
+
+
+def dns_config(raw, lists):
+    import yaml
+
+    cfg = yaml.safe_load(raw)
+    dns = cfg["dns"]
+    need(not dns.get("upstream_dns_file"), "Upstream file aktif")
+    old = dns.get("upstream_dns", [])
+    need(isinstance(old, list), "Skema DNS tidak didukung")
+    if old != ["127.0.0.1:5335"]:
+        need(
+            not any(x.startswith("[/") for x in old),
+            "Pertahankan split DNS secara manual",
+        )
+        fallback = dns.get("fallback_dns", [])
+        dns["fallback_dns"] = list(dict.fromkeys(fallback + old))
+        dns["upstream_dns"] = ["127.0.0.1:5335"]
+    if dns.get("cache_size") is None:
+        dns["cache_size"] = 4194304
+    if lists:
+        if any(
+            "gabungan_stabil.txt" in f.get("url", "") for f in cfg.get("filters", [])
+        ):
+            raise ValueError("Filter gabungan sudah ada, ulangi tanpa --blocklists")
+        filters = cfg.setdefault("filters", [])
+        ids = {x["id"] for x in filters}
+        urls = {x["url"] for x in filters}
+        for n in [
+            24,
+            1,
+            59,
+            48,
+            27,
+            39,
+            6,
+            45,
+            67,
+            47,
+            66,
+            61,
+            65,
+            63,
+            60,
+            7,
+            22,
+            52,
+            "mix",
+        ]:
+            url = (
+                f"https://adguardteam.github.io/HostlistsRegistry/assets/filter_{n}.txt"
+                if n != "mix"
+                else "https://raw.githubusercontent.com/hdadis/adblock-mix/refs/heads/main/ABP%20Compiled%201.txt"
+            )
+            if url not in urls:
+                i = max(ids or {0}) + 1
+                ids.add(i)
+                filters.append(dict(enabled=True, url=url, name=f"ALL-AI {n}", id=i))
+    if cfg == yaml.safe_load(raw):
+        return raw
+    # Change only the selected YAML values. Preserve comments and scalar
+    # spellings outside those nodes, including credentials and DHCP leases.
+    root = yaml.compose(raw)
+    changes = []
+
+    def update(node, before, after):
+        fields = {k.value: v for k, v in node.value}
+        need(len(fields) == len(node.value), "Kunci YAML ganda")
+        for key, value in after.items():
+            if key in before and before[key] == value:
+                continue
+            if key not in fields:
+                need(not node.flow_style, "Gunakan YAML block untuk kunci baru")
+                last = node.value[-1][1]
+                pos = last.end_mark.index
+                if pos and raw[pos - 1] != "\n":
+                    pos = raw.find("\n", pos)
+                    if pos == -1:
+                        pos = len(raw)
+                changes.append(
+                    (
+                        pos,
+                        pos,
+                        "\n"
+                        + " " * node.start_mark.column
+                        + key
+                        + ": "
+                        + json.dumps(value)
+                        + "\n",
+                    )
+                )
+            else:
+                child = fields[key]
+                if key == "dns":
+                    update(child, before[key], value)
+                else:
+                    a, b = child.start_mark.index, child.end_mark.index
+                    suffix = (
+                        "\n" + " " * child.end_mark.column if "\n" in raw[a:b] else ""
+                    )
+                    prefix = (
+                        "  "
+                        if child.start_mark.column == node.start_mark.column
+                        else ""
+                    )
+                    changes.append((a, b, prefix + json.dumps(value) + suffix))
+
+    update(root, yaml.safe_load(raw), cfg)
+    result = raw
+    for a, b, value in sorted(changes, reverse=True):
+        result = result[:a] + value + result[b:]
+    need(yaml.safe_load(result) == cfg, "YAML tidak stabil")
+    return result
+
+
+def free_port(port, busy, target):
+    need(port not in busy or Path(target).is_file(), f"Port {port} sudah terpakai")
+
+
+def site(plan, name, addr, port, root, busy, extra=""):
+    path = f"/etc/nginx/conf.d/all-ai-{name}.conf"
+    free_port(port, busy, path)
+    need(
+        re.fullmatch("/[a-zA-Z0-9_./-]+", root) and Path(root).resolve() == Path(root),
+        "Webroot tidak aman",
+    )
+    plan.add(
+        path,
+        f"""server {{
+    listen {addr}:{port};
+    server_name _;
+    root {root};
+    index index.html;
+    sendfile on;
+    keepalive_timeout 15;
+    access_log off;
+    disable_symlinks on;
+    location ~ /\\. {{ deny all; }}
+    {extra}
+    location ~* \\.(css|js|png|jpg|webp|woff2)$ {{ expires 1d; }}
+    location / {{ try_files $uri $uri/ =404; }}
+}}
+""",
+    )
+    plan.checks.append(["nginx", "-t"])
+
+
+def unit(plan, name, command, options):
+    path = SYSTEM + name + ".service"
+    plan.add(
+        path,
+        f"""[Unit]
+Description=ALL-AI {name}
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+[Service]
+ExecStart={command}
+Restart=on-failure
+RestartSec=20s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+{options}
+[Install]
+WantedBy=multi-user.target
+""",
+    )
+    plan.checks.append(["systemd-analyze", "verify", path])
+
+
+def account(name):
+    need(
+        name
+        and re.fullmatch("[a-z_][a-z0-9_-]*", name)
+        and pwd.getpwnam(name).pw_uid >= 1000,
+        "Pilih akun biasa dengan --user",
+    )
+    return name
+
+
+def checked(path, sha):
+    data = Path(path).read_bytes()
+    need(sha and digest(data) == sha, "SHA-256 salah")
+    return data
+
+
+def modules(plan, args, names, busy):
+    addr = str(ipaddress.IPv4Address(args.bind))
+    need(
+        ipaddress.ip_address(addr).is_private and addr != "0.0.0.0", "Gunakan IP lokal"
+    )
+    if addr != "127.0.0.1":
+        known = json.loads(capture("ip", "-j", "-4", "addr", "show"))
+        need(
+            any(
+                a["local"] == addr
+                for interface in known
+                for a in interface["addr_info"]
+            ),
+            "IP tidak ditemukan",
+        )
+    if "drive" in names:
+        drive(plan, args.uuid)
+    if "unbound" in names:
+        dest = "/etc/unbound/unbound.conf.d/all-ai.conf"
+        free_port(5335, busy, dest)
+        for p in Path("/etc/unbound").glob("**/*.conf"):
+            if str(p) != dest:
+                need(
+                    not re.search(
+                        r"(?m)^\s*(interface|port|forward-zone)\s*:", p.read_text()
+                    ),
+                    f"Konflik: {p}",
+                )
+        plan.add(dest, (HERE / "unbound.conf").read_bytes())
+        plan.checks.append(["unbound-checkconf"])
+    if "adguard" in names:
+        if AGH.exists():
+            need(
+                not AGH.stat().st_mode & 0o007,
+                "Batasi izin AdGuardHome.yaml sebelum integrasi",
+            )
+            need(
+                capture("systemctl", "is-active", "AdGuardHome", optional=True)
+                == "inactive",
+                "Hentikan AdGuardHome dalam jendela pemeliharaan",
+            )
+            need(dns_ready(), "Resolver belum siap")
+            plan.add(AGH, dns_config(AGH.read_text(), args.blocklists), replace=True)
+            plan.checks.append(
+                [
+                    str(AGH.parent / "AdGuardHome"),
+                    "--check-config",
+                    "-c",
+                    str(AGH),
+                    "-w",
+                    str(AGH.parent),
+                ]
+            )
+        else:
+            need(not {53, 3000} & busy, "Port 53 atau 3000 terpakai")
+            need(
+                args.archive,
+                "Berikan --archive AdGuardHome_linux_arm64.tar.gz dan --sha256",
+            )
+            import tarfile
+
+            with tarfile.open(
+                fileobj=io.BytesIO(checked(args.archive, args.sha256))
+            ) as tar:
+                obj = tar.getmember("AdGuardHome/AdGuardHome")
+                need(obj.isfile(), "Arsip AdGuard salah")
+                binary = tar.extractfile(obj).read()
+                need(
+                    binary[:5] == b"\x7fELF\x02" and binary[18:20] == b"\xb7\x00",
+                    "Bukan ARM64",
+                )
+                plan.add(AGH.parent / "AdGuardHome", binary, 0o755)
+                plan.checks.append([str(AGH.parent / "AdGuardHome"), "--version"])
+    if "samba" in names:
+        user = account(args.user)
+        need(EXT.is_mount(), "Pasang storage lebih dahulu")
+        smb = Path("/etc/samba/smb.conf")
+        line = "include = /etc/samba/all-ai.conf"
+        raw = smb.read_text()
+        if line not in raw.splitlines():
+            need("[external-ai]" not in raw.lower(), "Share telah ada")
+            plan.add(smb, raw.rstrip("\n") + "\n" + line + "\n", replace=True)
+        plan.add(
+            "/etc/samba/all-ai.conf",
+            f"""[External-AI]
+    path = {EXT}
+    valid users = {user}
+    guest ok = no
+    read only = no
+    create mask = 0660
+    directory mask = 0770
+    follow symlinks = no
+    aio read size = 1
+    aio write size = 1
+    root preexec = /usr/bin/mountpoint -q {EXT}
+    root preexec close = yes
+""",
+        )
+        plan.checks.append(["testparm", "-s", "--section-name=External-AI"])
+    if "moc" in names:
+        plan.add("/usr/local/share/all-ai/alsa.conf", (HERE / "alsa.conf").read_bytes())
+        plan.add("/usr/local/bin/moc432", (HERE / "moc432").read_bytes(), 0o755)
+        plan.checks.append(["mocp", "--version"])
+    if "printer" in names:
+        if getattr(args, "jetdirect", False):
+            p = Path("/etc/default/p910nd")
+            need(Path("/dev/usb/lp0").is_char_device(), "Printer USB belum siap")
+            raw = p.read_text()
+            desired = f'P910ND_OPTS="-f /dev/usb/lp0 -i {addr}"'
+            if (
+                desired not in raw.splitlines()
+                or "P910ND_START=1" not in raw.splitlines()
+            ):
+                need(
+                    9100 not in busy
+                    and capture("systemctl", "is-enabled", "jetdirect", optional=True)
+                    != "enabled",
+                    "JetDirect lain sudah ada",
+                )
+                effective = [
+                    line.strip()
+                    for line in raw.splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                ]
+                need(
+                    effective == ['P910ND_NUM=""', 'P910ND_OPTS=""', "P910ND_START=0"],
+                    "Pertahankan p910nd kustom",
+                )
+                plan.add(
+                    p,
+                    raw.replace('P910ND_OPTS=""', desired).replace(
+                        "P910ND_START=0", "P910ND_START=1"
+                    ),
+                    replace=True,
+                )
+                plan.checks.append(["sh", "-n", str(p)])
+        elif 9100 in busy:
+            print("JetDirect sudah terikat, jangan aktifkan listener kedua")
+        plan.checks.append(["cupsd", "-t"])
+        plan.checks.append(["scanimage", "--version"])
+    if "nginx" in names:
+        root = Path(args.webroot)
+        need(
+            root.is_dir() and root.name == "website",
+            "Tentukan --webroot /home/USER/website",
+        )
+        site(plan, "web", addr, 8282, str(root), busy)
+    if "nes" in names:
+        html = (
+            (HERE.parent / "NES")
+            .read_text()
+            .split("<< 'HTMLEOF'\n", 1)[1]
+            .split("\nHTMLEOF", 1)[0]
+        )
+        need(html.count("<option ") == 58, "Periksa ulang daftar game")
+        rom = EXT / "Dokumen/Software/GAMES/STB"
+        need(
+            EXT.is_mount() and rom.is_dir() and rom.resolve() == rom,
+            "Direktori ROM belum siap",
+        )
+        plan.add("/var/www/all-ai-gaming/index.html", html + "\n")
+        site(
+            plan,
+            "games",
+            addr,
+            8085,
+            "/var/www/all-ai-gaming",
+            busy,
+            f"location /roms/ {{ alias {rom}/; }}",
+        )
+    if "telegram" in names:
+        plan.add(
+            "/usr/local/share/all-ai/monitor.py", (HERE / "monitor.py").read_bytes()
+        )
+        unit(
+            plan,
+            "ai-monitor",
+            "/usr/bin/python3 -IB /usr/local/share/all-ai/monitor.py",
+            """DynamicUser=yes
+PrivateDevices=yes
+LoadCredential=token:/etc/all-ai/token
+LoadCredential=owner:/etc/all-ai/owner""",
+        )
+    if "downloader" in names:
+        user = account(args.user)
+        free_port(6800, busy, SYSTEM + "ai-aria2.service")
+        plan.add("/usr/local/bin/ai-download", (HERE / "download").read_bytes(), 0o755)
+        unit(
+            plan,
+            "ai-aria2",
+            "/usr/local/bin/ai-download rpc",
+            f"""User={user}
+LoadCredential=aria.conf:/etc/all-ai/aria.conf
+ReadWritePaths=/mnt/External/Downloads/IDM
+WorkingDirectory=/mnt/External/Downloads/IDM""",
+        )
+        plan.checks.append(
+            ["runuser", "-u", user, "--", "/usr/local/bin/ai-download", "check"]
+        )
+    if "ariang" in names:
+        need(args.archive, "Gunakan --archive AriaNg-AllInOne.zip --sha256 ...")
+        with zipfile.ZipFile(io.BytesIO(checked(args.archive, args.sha256))) as z:
+            need(z.getinfo("index.html").file_size < 16 * 2**20, "Arsip terlalu besar")
+            plan.add("/var/www/all-ai-ariang/index.html", z.read("index.html"))
+        site(plan, "ariang", "127.0.0.1", 6880, "/var/www/all-ai-ariang", busy)
+    if "cloudflared" in names:
+        need(
+            not (
+                Path("/usr/local/bin/cloudflared").exists()
+                and Path("/usr/bin/cloudflared").exists()
+            ),
+            "Dua binary cloudflared, periksa PATH",
+        )
+        plan.add(
+            SYSTEM + "cloudflared.service.d/60-all-ai.conf",
+            "[Service]\nRestart=on-failure\nRestartSec=15s\n",
+        )
+        plan.checks.append(["cloudflared", "--version"])
+    if "tailscale" in names:
+        plan.checks.append(["tailscale", "version"])
+    if "speedtest" in names:
+        plan.checks.append(["speedtest", "--version"])
+
+
+def packages(names):
+    return sorted({p for n in names for p in PACKAGES[n].split()})
+
+
+def apt(names, apply, busy):
+    missing = [p for p in packages(names) if not installed(p)]
+    for pkg, ports in [
+        ("nginx", {80}),
+        ("cups", {631}),
+        ("samba", {139, 445}),
+        ("unbound", {53}),
+        ("p910nd", {9100}),
+    ]:
+        if pkg in missing and busy & ports:
+            if pkg == "p910nd":
+                print("Pertahankan JetDirect aktif")
+                missing.remove(pkg)
+            else:
+                raise ValueError(f"Port default {pkg} terpakai")
+    if "cloudflared" in missing and Path("/usr/local/bin/cloudflared").exists():
+        raise ValueError(
+            "Cloudflared manual sudah ada. Pertahankan binary dan konfigurasi lama"
+        )
+    if not missing:
+        return
+    need(shutil.disk_usage("/").free > 2 * 2**30, "Root < 2 GiB")
+    opts = [
+        "--no-remove",
+        "--no-upgrade",
+        "--no-install-recommends",
+        "install",
+        *missing,
+    ]
+    report = capture("apt-get", "-s", *opts)
+    print(report)
+    need(
+        not re.search(r"(?m)^(Remv |Inst \S+ \[)", report),
+        "APT akan mengubah paket lama",
+    )
+    if apply:
+        run("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", *opts)
+        need(all(installed(p) for p in missing), "Paket tidak lengkap")
+
+
+def shinobi(apply):
+    if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
+        print("Shinobi sudah ada")
+        return
+    need(not os.path.lexists("/home/Shinobi"), "Periksa instalasi Shinobi lama")
+    if not apply:
+        print("Interaktif", SHINOBI, SHASUM)
+        return
+    need(
+        not Path("/var/lib/mysql/mysql").exists() and not {3306, 8080} & listeners(),
+        "Shinobi: database atau port aktif, tinjau manual",
+    )
+    need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")
+    with tempfile.TemporaryDirectory() as d:
+        script = Path(d) / "official.sh"
+        run(
+            "curl",
+            "-q",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-fsSL",
+            "--max-time",
+            "90",
+            "-o",
+            str(script),
+            SHINOBI,
+        )
+        checked(script, SHASUM)
+        run("sh", "-n", str(script))
+        run("sh", str(script))
+        need(
+            Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
+            "Verifikasi Shinobi manual",
+        )
+
+
+VENDORS = {
+    "cloudflared": (
+        "https://pkg.cloudflare.com/cloudflare-public-v2.gpg",
+        "1bd95f4082b320d541bee351560fc2765aa9f9cd8efa4c9e32135e63f252721d",
+        "https://pkg.cloudflare.com/cloudflared any main",
+    ),
+    "tailscale": (
+        "https://pkgs.tailscale.com/stable/{os}/{suite}.noarmor.gpg",
+        "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39",
+        "https://pkgs.tailscale.com/stable/{os} {suite} main",
+    ),
+    "speedtest": (
+        "https://packagecloud.io/ookla/speedtest-cli/gpgkey",
+        "5b8252e5f2c9ff89b5ce2006db1b59775f2a67b612d4491dcaa01b346bbcd030",
+        "https://packagecloud.io/ookla/speedtest-cli/{os} {suite} main",
+    ),
+}
+
+
+def sources(plan, names, apply):
+    need(names <= set(VENDORS), "Hanya cloudflared, tailscale, speedtest")
+    info = dict(
+        line.split("=", 1)
+        for line in Path("/etc/os-release").read_text().splitlines()
+        if "=" in line
+    )
+    dist = info["ID"].strip('"')
+    suite = info["VERSION_CODENAME"].strip('"')
+    need(
+        (dist, suite)
+        in [("debian", "bookworm"), ("ubuntu", "jammy"), ("ubuntu", "noble")],
+        "Basis OS belum didukung",
+    )
+    for n in sorted(names):
+        key, sha, source = VENDORS[n]
+        source = source.format(os=dist, suite=suite)
+        url = key.format(os=dist, suite=suite)
+        suffix = "asc" if n == "speedtest" else "gpg"
+        keyfile = f"/usr/share/keyrings/all-ai-{n}.{suffix}"
+        out = Path(f"/etc/apt/sources.list.d/all-ai-{n}.list")
+        for p in [
+            Path("/etc/apt/sources.list"),
+            *Path("/etc/apt/sources.list.d").glob("*"),
+        ]:
+            if (
+                p.is_file()
+                and p != out
+                and p.suffix in [".list", ".sources"]
+                and source.split()[0] in p.read_text()
+            ):
+                raise ValueError(f"Sumber sudah ada: {p}")
+        print("APT", source, url)
+        if apply:
+            data = sp.check_output(
+                [
+                    "curl",
+                    "-q",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "-fsSL",
+                    "--max-time",
+                    "60",
+                    url,
+                ]
+            )
+            need(digest(data) == sha, "Kunci vendor berubah")
+            plan.add(keyfile, data)
+        plan.add(out, f"deb [arch=arm64 signed-by={keyfile}] {source}\n")
+        plan.checks.append(
+            [
+                "apt-get",
+                "-o",
+                "APT::Update::Error-Mode=any",
+                "-o",
+                "APT::Get::List-Cleanup=false",
+                "-o",
+                f"Dir::Etc::sourcelist={out}",
+                "-o",
+                "Dir::Etc::sourceparts=-",
+                "update",
+            ]
+        )
+
+
+def dns_ready():
+    output = capture(
+        "dig",
+        "+short",
+        "+time=3",
+        "+tries=1",
+        "@127.0.0.1",
+        "-p",
+        "5335",
+        "example.org",
+        "A",
+        optional=True,
+    )
+    return any(
+        re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", s) for s in output.splitlines()
+    )
+
+
+def health(names):
+    need(names and names <= set(SERVICES), "Pilih nama unit dari audit")
+    failed = []
+    for name in sorted(names):
+        status = capture("systemctl", "is-active", name, optional=True)
+        print(name, status)
+        if status != "active":
+            failed.append(name)
+    if "unbound" in names and not dns_ready():
+        failed.append("DNS")
+    need(not failed, "Gagal: " + ", ".join(failed))
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    group = cli.add_mutually_exclusive_group()
+    for mode in ["audit", "dry-run", "prepare", "apply", "health"]:
+        group.add_argument("--" + mode, action="store_true")
+    group.add_argument("--rollback", metavar="TX")
+    cli.add_argument("modules", nargs="*", help=", ".join(PACKAGES))
+    for k in ["uuid", "user", "archive", "sha256"]:
+        cli.add_argument("--" + k)
+    cli.add_argument("--bind", default="127.0.0.1")
+    cli.add_argument("--webroot", default="/var/www/website")
+    cli.add_argument("--jetdirect", action="store_true")
+    cli.add_argument("--sources", action="store_true")
+    cli.add_argument("--blocklists", action="store_true")
+    args = cli.parse_args()
+    if args.health:
+        health(set(args.modules))
+        return
+    need(
+        not args.sources or args.apply or args.dry_run,
+        "Gunakan --apply/--dry-run --sources",
+    )
+    if not any([args.apply, args.prepare, args.dry_run, args.rollback]):
+        need(not args.modules, "Pilih mode")
+        audit()
+        return
+    if not args.dry_run:
+        need(os.geteuid() == 0, "Gunakan sudo")
+        lock = os.open(
+            "/run/all-ai.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600
+        )
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if args.rollback:
+        need(re.fullmatch("tx-[a-zA-Z0-9_]+", args.rollback), "ID tidak valid")
+        trusted(STATE / args.rollback)
+        rollback(STATE / args.rollback)
+        run("systemctl", "daemon-reload")
+        return
+    names = set(args.modules or (["base"] if not args.apply else []))
+    need(names and names <= set(PACKAGES), "Pilih modul dari --help")
+    need(
+        args.prepare or not names & {"shinobi", "refresh"} or len(names) == 1,
+        "Jalankan sendiri",
+    )
+    need(args.prepare or not {"adguard", "ariang"} <= names, "Pisahkan arsip")
+    need(
+        version().startswith("24.")
+        and capture("dpkg", "--print-architecture") == "arm64"
+        and os.uname().machine == "aarch64",
+        "Memerlukan Armbian 24 ARM64",
+    )
+    need(Path("/run/systemd/system").is_dir(), "systemd tidak aktif")
+    if args.sources:
+        plan = Plan()
+        sources(plan, names, args.apply)
+        if args.apply:
+            plan.commit()
+        return
+    busy = listeners()
+    if args.jetdirect:
+        need("printer" in names, "--jetdirect perlu printer")
+    if args.blocklists:
+        need("adguard" in names, "--blocklists perlu adguard")
+    if args.prepare or args.dry_run:
+        apt(names, args.prepare, busy)
+        if args.prepare:
+            print(
+                "Tahap paket selesai. Jalankan --dry-run lalu --apply untuk konfigurasi."
+            )
+            return
+    else:
+        missing = [
+            p
+            for p in packages(names)
+            if not installed(p) and not (p == "p910nd" and 9100 in busy)
+        ]
+        need(not missing, "Jalankan --prepare lebih dulu: " + ", ".join(missing))
+    if "shinobi" in names:
+        shinobi(args.apply)
+        return
+    if "refresh" in names:
+        cache = "/var/cache/apt/archives"
+        need(
+            Path(cache).resolve() == Path(cache)
+            and capture("findmnt", "-no", "TARGET", "-T", cache) == "/",
+            "Cache eksternal",
+        )
+        need(
+            not any(
+                m.startswith(cache + "/")
+                for m in capture("findmnt", "-nro", "TARGET").splitlines()
+            ),
+            "Mount di dalam cache",
+        )
+        run(
+            "apt-get",
+            *(["-s"] if args.dry_run else []),
+            "-o",
+            "Dir::Cache::archives=" + cache,
+            "autoclean",
+        )
+        return
+    plan = Plan()
+    modules(plan, args, names, busy)
+    for p in plan.files:
+        print("Rencana:", p)
+    for cmd in plan.checks:
+        print("Validasi:", cmd[0])
+    if args.apply:
+        plan.commit()
+    print("Selesai. Aktivasi layanan terpisah, baca AI.d/README.md.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(
+            "Gagal:",
+            (
+                exc
+                if isinstance(exc, (OSError, ValueError, sp.CalledProcessError))
+                else type(exc).__name__
+            ),
+            file=sys.stderr,
+        )
+        sys.exit(1)

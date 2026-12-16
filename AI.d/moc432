@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+(( EUID != 0 )) || { echo 'Jalankan di sesi audio pengguna'; exit 1; }
+sink=$(pactl get-default-sink)
+if [[ -z "$sink" || "${sink,,}" == *432* ]]; then
+    echo "Pilih sink normal agar pitch tidak diterapkan dua kali"
+    exit 1
+fi
+export ALSA_CONFIG_PATH=/usr/local/share/all-ai/alsa.conf
+export PULSE_SINK="$sink"
+umask 077
+mkdir -p "$HOME/.moc432"
+exec mocp -M "$HOME/.moc432" -O SoundDriver=ALSA -O ALSADevice=ai432 "$@"
