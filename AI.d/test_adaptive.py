@@ -324,6 +324,15 @@ class Migration(Fixture):
             running = op == "start"
         self.states[name] = (running, enabled)
 
+    def test_automatic_only_without_duplicate_schedule(self):
+        with self.assertRaises(ValueError):
+            s.activate(app, migrate=False)
+        self.actions.assert_not_called()
+        self.cron.return_value = []
+        s.activate(app, migrate=False)
+        self.yes.assert_not_called()
+        self.assertTrue(all(v == (True, True) for v in self.states.values()))
+
     def test_decline(self):
         self.yes.return_value = False
         s.activate(app)

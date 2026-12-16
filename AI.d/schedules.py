@@ -59,7 +59,7 @@ def restore(name, old):
     ctl("start" if running else "stop", name)
 
 
-def activate(app):
+def activate(app, migrate=None):
     r = app.refresh
     cron = set(r.legacy_cron())
     timers = r.legacy_timers()
@@ -80,16 +80,13 @@ def activate(app):
             "crontab root cleanup.sh --auto" if cron else "",
             *sorted(timers),
         )
-        if not app.credentials.yes(
+        if migrate is False:
+            raise ValueError("Migrasi jadwal lama belum disetujui")
+        if migrate is None and not app.credentials.yes(
             "Cadangkan jadwal dan migrasikan ke dua timer ALL-AI?"
         ):
             print("Migrasi ditolak. Jadwal lama dipertahankan.")
             return
-    elif not app.credentials.yes(
-        "Aktifkan timer pemeriksaan 15 menit dan pemeliharaan adaptif?"
-    ):
-        print("Timer tidak diubah.")
-        return
     if cron or timers:
         app.trusted(app.STATE)
         app.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)

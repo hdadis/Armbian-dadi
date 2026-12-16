@@ -1,4 +1,4 @@
-"""Interactive installation of an entire profile. Never execute legacy installers."""
+"""Automatic installation after a single credential wizard. Never execute legacy installers."""
 
 import ipaddress
 import json
@@ -90,39 +90,90 @@ def configure(app, args, name):
 
 def prompt_credentials(app, choice, files):
     if not all(app.credentials.private(app, key) for key in files):
-        app.credentials.edit(app, choice, False)
-        if not all(app.credentials.private(app, key) for key in files):
-            raise Pending("lengkapi --credentials")
+        raise Pending("lengkapi --credentials")
 
 
 def stage_drive(app, args):
-    if not args.uuid:
+    disk, fs = app.drives.install(app, args)
+    print("Drive aktif", disk.uuid, fs)
+
+
+def lan(app, preferred=None):
+    """Prefer the active default route. Exclude tunnels, link-local and public WAN."""
+    try:
+        links = json.loads(app.capture("ip", "-j", "-4", "addr", "show"))
+        routes = json.loads(app.capture("ip", "-j", "-4", "route", "show", "default"))
+        choices = []
+        for link in links:
+            name = link["ifname"]
+            if (
+                "UP" not in link.get("flags", [])
+                or link.get("operstate") == "DOWN"
+                or re.match(
+                    r"^(lo$|tailscale|docker|br-|veth|tun|tap|wg|virbr|zt)", name
+                )
+            ):
+                continue
+            for info in link["addr_info"]:
+                if (
+                    info.get("scope") != "global"
+                    or info.get("deprecated")
+                    or info.get("tentative")
+                ):
+                    continue
+                ip = ipaddress.IPv4Interface(f"{info['local']}/{info['prefixlen']}")
+                if not any(
+                    ip.ip in ipaddress.ip_network(net)
+                    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+                ):
+                    continue
+                metric = min(
+                    (int(r.get("metric", 0)) for r in routes if r.get("dev") == name),
+                    default=2**32,
+                )
+                choices.append(
+                    (str(ip.ip) != preferred, metric, name, str(ip.ip), str(ip.network))
+                )
+        if choices:
+            return min(choices)[-2:]
+    except (KeyError, ValueError, TypeError, OSError, sp.SubprocessError):
+        pass
+    return "127.0.0.1", None
+
+
+def summary(app, args, results):
+    print("\nHasil per modul")
+    for name, value in results.items():
+        print(name, value)
+    print(
+        "IP LAN",
+        args.lan if args.lan != "127.0.0.1" else "tidak terdeteksi",
+        "bind",
+        args.bind,
+    )
+    app.capacity.describe()
+    print("Root/eMMC tersedia", shutil.disk_usage("/").free // 2**20, "MiB")
+    try:
         if app.EXT.is_mount():
-            print(
-                "Mount lama dipertahankan",
-                app.capture("findmnt", "-n", "-M", str(app.EXT), "-o", "TARGET,FSTYPE"),
+            source, fs = app.capture(
+                "findmnt",
+                "-nr",
+                "--nofsroot",
+                "-M",
+                str(app.EXT),
+                "-o",
+                "SOURCE,FSTYPE",
+            ).split()
+            uuid = (
+                app.capture("lsblk", "-ndo", "UUID", source, optional=True)
+                if source.startswith("/dev/")
+                else "-"
             )
-            return
-        if args.sshfs:
-            raise Pending("SSHFS hanya untuk IDM, USB belum dipilih")
-        print(app.capture("lsblk", "-o", "NAME,TRAN,SIZE,FSTYPE,UUID,MOUNTPOINTS"))
-        args.uuid = input(
-            "UUID partisi USB untuk /mnt/External (kosong = tunda) > "
-        ).strip()
-    if not args.uuid:
-        raise Pending("belum memilih USB")
-    app.trusted(app.EXT.parent)
-    app.EXT.mkdir(mode=0o755, exist_ok=True)
-    tx = configure(app, args, "drive")
-    if not app.EXT.is_mount():
-        try:
-            app.run("mount", str(app.EXT))
-            app.need(app.EXT.is_mount(), "Mount belum aktif")
-        except BaseException:
-            if tx and not app.EXT.is_mount():
-                app.rollback(tx)
-                app.run("systemctl", "daemon-reload")
-            raise
+            print("UUID aktif", uuid or "-", "filesystem", fs)
+        else:
+            print("UUID aktif - filesystem -")
+    except (OSError, ValueError, TypeError, sp.SubprocessError):
+        print("UUID aktif dan filesystem tidak terbaca")
 
 
 def activate_dns(app, unit, tx, was_active, verify):
@@ -164,7 +215,7 @@ def stage_unbound(app, args):
     app.modules(plan, args, {"unbound"}, app.listeners())
     if was_active and plan.files:
         app.localdns.fallback(app, "unbound")
-        if not app.credentials.yes(
+        if not getattr(args, "automatic", False) and not app.credentials.yes(
             "Unbound aktif. Terapkan konfigurasi port 5335 saat pemeliharaan ini?"
         ):
             raise Pending("migrasi Unbound ditunda")
@@ -188,8 +239,10 @@ def adguard_hosts(app, args, raw):
                 "Wildcard DNS bentrok. Ulangi --install adguard --bind IP_LAN atau pilih IP LAN di wizard."
             )
         result = app.localdns.adguard(raw, busy, addr)
-        if not app.credentials.yes(
-            f"Ganti wildcard DNS AdGuard dengan {addr}? Akses melalui antarmuka lain dapat berhenti."
+        if not (
+            args.narrow
+            if getattr(args, "automatic", False)
+            else app.credentials.yes(f"Ganti wildcard DNS AdGuard dengan {addr}?")
         ):
             raise Pending("bind AdGuard dipertahankan")
         args.dns_bind = addr
@@ -204,62 +257,98 @@ def stage_adguard(app, args, folder):
         if not binary.exists():
             artifact(app, args, "adguard", folder)
             configure(app, args, "adguard")
-        if not active(app, "AdGuardHome"):
-            busy = app.listeners()
-            app.localdns.check(busy, "*", 3000, ("tcp",))
-            app.localdns.check(busy, app.local_address(args.bind), 53)
-            if not app.credentials.yes(
-                "Jaringan terlindungi dan siap membuka wizard AdGuard pada port 3000?"
-            ):
-                raise Pending("inisialisasi AdGuard")
-            if (
-                app.capture(
-                    "systemctl",
-                    "show",
-                    "AdGuardHome",
-                    "-p",
-                    "LoadState",
-                    "--value",
-                    optional=True,
-                )
-                == "not-found"
-            ):
+        if active(app, "AdGuardHome"):
+            raise Pending(
+                "wizard vendor AdGuard sudah aktif. Selesaikan wizard sebelum melanjutkan"
+            )
+        import bcrypt
+        import yaml
+
+        account = args.secrets.pop("adguard", None)
+        if not account:
+            raise Pending("lengkapi admin AdGuard melalui --install adguard")
+        addr = app.local_address(args.bind)
+        busy = app.listeners()
+        app.localdns.check(busy, addr, 3000, ("tcp",))
+        app.localdns.check(busy, addr, 53)
+        user, password = account
+        initial = {
+            "schema_version": 35,
+            "log": {"enabled": True},
+            "http": {"address": addr + ":3000"},
+            "users": [
+                {
+                    "name": user,
+                    "password": bcrypt.hashpw(
+                        password.encode(), bcrypt.gensalt(10)
+                    ).decode(),
+                }
+            ],
+            "dns": {
+                "bind_hosts": [addr],
+                "port": 53,
+                "upstream_dns": ["127.0.0.1:5335"],
+            },
+            "dhcp": {"enabled": False},
+        }
+        body = app.dns_config(
+            yaml.safe_dump(initial, sort_keys=False), args.blocklists, args.exceptions
+        )
+        plan = app.Plan()
+        plan.add(app.AGH, body, 0o600)
+        plan.checks.append(
+            [
+                str(binary),
+                "--check-config",
+                "-c",
+                str(app.AGH),
+                "-w",
+                str(app.AGH.parent),
+            ]
+        )
+        install = (
+            app.capture(
+                "systemctl",
+                "show",
+                "AdGuardHome",
+                "-p",
+                "LoadState",
+                "--value",
+                optional=True,
+            )
+            == "not-found"
+        )
+        tx = plan.commit()
+        try:
+            if install:
                 app.run(str(binary), "-s", "install")
-            else:
-                ensure(app, "AdGuardHome")
-        print(
-            "Pilih IP LAN spesifik untuk DNS port 53. Hindari semua antarmuka (0.0.0.0 / ::) dan 127.0.0.53."
-        )
-        input(
-            "Selesaikan wizard web AdGuard, pertahankan satu DHCP. Enter untuk lanjut > "
-        )
-        if not app.AGH.is_file():
-            raise Pending("wizard belum selesai")
+            elif not active(app, "AdGuardHome"):
+                app.run("systemctl", "start", "AdGuardHome")
+            app.need(active(app, "AdGuardHome"), "Periksa unit AdGuardHome")
+            app.localdns.verify_adguard(app)
+            app.run("systemctl", "enable", "AdGuardHome")
+        except BaseException:
+            if active(app, "AdGuardHome"):
+                app.run("systemctl", "stop", "AdGuardHome")
+            if (
+                install
+                and app.capture("systemctl", "is-enabled", "AdGuardHome", optional=True)
+                == "enabled"
+            ):
+                app.run("systemctl", "disable", "AdGuardHome")
+            if tx:
+                app.rollback(tx)
+            app.localdns.system_dns(app)
+            raise
+        return
     app.localdns.system_dns(app)
     app.need(
         not app.AGH.stat().st_mode & 0o007,
         "Batasi izin AdGuardHome.yaml sebelum integrasi",
     )
-    import yaml
-
     old = app.AGH.read_text()
     hosts = adguard_hosts(app, args, old)
-    cache = yaml.safe_load(old)["dns"].get("cache_size")
-    limit = app.capacity.profile().adguard_mib
-    args.reduce_cache = (
-        isinstance(cache, int)
-        and cache > limit * 2**20
-        and app.credentials.yes(
-            f"Turunkan cache AdGuard dari {cache} byte ke {limit} MiB sesuai profil RAM?"
-        )
-    )
-
-    args.blocklists = args.blocklists or app.credentials.yes(
-        "Tambahkan 19 sumber filter jika belum ada?"
-    )
-    args.exceptions = args.exceptions or app.credentials.yes(
-        "Tambahkan pengecualian dari AI.d/allowlist.txt setelah ditinjau?"
-    )
+    args.reduce_cache = False  # An existing explicit cache may be user-defined.
     was_active = active(app, "AdGuardHome")
     if was_active:
         if (
@@ -272,7 +361,7 @@ def stage_adguard(app, args, folder):
             print("Konfigurasi DNS sudah sesuai")
             return
         app.localdns.fallback(app, "AdGuardHome")
-        if not app.credentials.yes(
+        if not getattr(args, "automatic", False) and not app.credentials.yes(
             "DNS cadangan tersedia? Hentikan AdGuard sebentar untuk mengubah DNS?"
         ):
             raise Pending("perlu jendela pemeliharaan DNS")
@@ -288,7 +377,7 @@ def stage_adguard(app, args, folder):
     activate_dns(app, "AdGuardHome", tx, was_active, app.localdns.verify_adguard)
 
 
-def stage_tailscale(app):
+def stage_tailscale(app, args=None):
     ensure(app, "tailscaled")
     status = json.loads(
         app.capture("tailscale", "status", "--json", optional=True) or "{}"
@@ -296,12 +385,12 @@ def stage_tailscale(app):
     if status.get("BackendState") == "Running":
         print("Sesi Tailscale aktif, SSH dan rute tetap")
         return
-    if status.get("BackendState") != "NeedsLogin" or not app.credentials.yes(
-        "Node baru tanpa konfigurasi lama? Login dan aktifkan Tailscale SSH?"
-    ):
-        raise Pending("login/rute Tailscale lama dipertahankan")
+    if status.get("BackendState") != "NeedsLogin" or not args or not args.login:
+        raise Pending(
+            "login resmi melalui --credentials, sesi dan rute lama dipertahankan"
+        )
     argv = ["tailscale", "up", "--ssh"]
-    raw = input("Subnet IPv4 LAN untuk diiklankan, kosong untuk tanpa rute > ").strip()
+    raw = args.subnet if args.route else None
     if raw:
         network = ipaddress.IPv4Network(raw)
         app.need(
@@ -321,10 +410,6 @@ def stage_tailscale(app):
             "Bukan subnet lokal",
         )
         if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() != "1":
-            if not app.credentials.yes(
-                "Aktifkan IPv4 forwarding untuk router subnet? Tinjau firewall dahulu."
-            ):
-                raise Pending("IPv4 forwarding belum aktif")
             plan = app.Plan()
             plan.add(
                 "/etc/sysctl.d/90-all-ai-forward.conf", "net.ipv4.ip_forward = 1\n"
@@ -341,13 +426,17 @@ def stage_tailscale(app):
     )
 
 
-def switch_bot(app, changed):
+def switch_bot(app, changed, approved=None):
     old = "armbianbot.service"
     new = "ai-monitor.service"
     running = active(app, old)
     enabled = app.capture("systemctl", "is-enabled", old, optional=True) == "enabled"
-    if (running or enabled) and not app.credentials.yes(
-        "Alihkan ke satu bot? Hentikan dan nonaktifkan armbianbot lama, simpan semua filenya?"
+    if (running or enabled) and not (
+        approved
+        if approved is not None
+        else app.credentials.yes(
+            "Alihkan ke satu bot? Hentikan dan nonaktifkan armbianbot lama, simpan semua filenya?"
+        )
     ):
         raise Pending("bot lama tetap digunakan")
     already = active(app, new)
@@ -425,32 +514,29 @@ def mount_sshfs(app, args, dest):
 
 def setup_dest(app, user):
     dest = app.EXT / "Downloads/IDM"
-    if not dest.exists():
-        app.need(
-            app.EXT.is_mount() and dest.resolve() == dest, "Mount eksternal belum siap"
-        )
-        if app.capture(
-            "runuser",
-            "-u",
-            user,
-            "--",
-            "find",
-            str(app.EXT),
-            "-maxdepth",
-            "0",
-            "-writable",
-            "-print",
-            optional=True,
-        ):
-            app.run("runuser", "-u", user, "--", "mkdir", "-p", "--", str(dest))
-        for p in [dest.parent, dest]:
-            if not p.exists():
-                app.trusted(p.parent)
-                p.mkdir(mode=0o755 if p == dest.parent else 0o750)
-                if p == dest:
-                    u = pwd.getpwnam(user)
-                    os.chown(p, u.pw_uid, u.pw_gid, follow_symlinks=False)
+    if not dest.is_mount():
+        app.drives.directory("Downloads/IDM", pwd.getpwnam(app.account(user)))
     app.need(dest.is_dir() and dest.resolve() == dest, "Periksa tujuan unduhan")
+    app.run("runuser", "-u", app.account(user), "--", "test", "-w", str(dest))
+
+
+def verified_storage(app, args, name):
+    if name not in {"samba", "nes", "downloader", "shinobi"} or (
+        name == "downloader" and args.sshfs
+    ):
+        return
+    keys = None if app.drives.CONFIG.exists() else app.drives.DEFAULTS
+    disk, fs = app.drives.active(keys)
+    if name == "shinobi":
+        if disk.fs == "vfat":
+            raise Pending(
+                "FAT32 membatasi satu file di bawah 4 GiB. Gunakan HDD lain untuk CCTV."
+            )
+        if not args.cameras:
+            raise Pending(
+                "pastikan backup dan kamera berhenti sebelum menjalankan Shinobi"
+            )
+    print("Media", disk.uuid, fs)
 
 
 def stage(app, args, name, folder):
@@ -461,87 +547,29 @@ def stage(app, args, name, folder):
     if name == "adguard":
         return stage_adguard(app, args, folder)
     if name == "shinobi":
-        if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
-            return app.shinobi(True)
-        if not app.credentials.yes(
-            "Jalankan installer resmi Shinobi interaktif sekarang? Backup image dan DB wajib tersedia."
-        ):
-            raise Pending("installer resmi ditunda")
-        return app.shinobi(True)
+        return app.shinobi(True, approved=args.cameras)
     if name == "refresh":
         app.setup_refresh()
-        app.schedules.activate(app)
+        app.schedules.activate(app, migrate=args.migrate)
         return
     if name == "telegram":
         app.need(app.refresh.CONFIG.exists(), "Siapkan REFRESH dahulu")
         prompt_credentials(app, "1", ["token", "owner"])
     if name == "samba":
-        app.account(args.user)
-        if app.EXT.is_mount() and not (app.EXT / "Bersama").exists():
-            shared = app.EXT / "Bersama"
-            if not app.capture(
-                "runuser",
-                "-u",
-                args.user,
-                "--",
-                "find",
-                str(app.EXT),
-                "-maxdepth",
-                "0",
-                "-writable",
-                "-print",
-                optional=True,
-            ):
-                app.trusted(app.EXT)
-                shared.mkdir(mode=0o750)
-                u = pwd.getpwnam(args.user)
-                os.chown(shared, u.pw_uid, u.pw_gid, follow_symlinks=False)
-    if name == "printer":
-        if args.user and app.credentials.yes(
-            f"Berikan akun {args.user} hak pengelola printer lpadmin?"
-        ):
-            app.account(args.user)
-            if "lpadmin" not in app.capture("id", "-nG", args.user).split():
-                app.run("usermod", "-a", "-G", "lpadmin", args.user)
-        if (
-            not args.jetdirect
-            and Path("/dev/usb/lp0").is_char_device()
-            and not app.localdns.tcp_busy(app.listeners(), 9100)
-        ):
-            args.jetdirect = app.credentials.yes(
-                "Aktifkan JetDirect p910nd pada "
-                + args.bind
-                + "? Pastikan USB tidak dikuasai CUPS."
-            )
+        app.drives.directory("Bersama", pwd.getpwnam(app.account(args.user)))
     if name == "nes":
-        rom = app.EXT / "Dokumen/Software/GAMES/STB"
-        if app.EXT.is_mount() and not rom.exists() and rom.resolve() == rom:
-            if args.user and app.capture(
-                "runuser",
-                "-u",
-                app.account(args.user),
-                "--",
-                "find",
-                str(app.EXT),
-                "-maxdepth",
-                "0",
-                "-writable",
-                "-print",
-                optional=True,
-            ):
-                app.run("runuser", "-u", args.user, "--", "mkdir", "-p", str(rom))
-            else:
-                app.trusted(rom.parent)
-                rom.mkdir(parents=True, mode=0o755)
-                if args.user:
-                    u = pwd.getpwnam(args.user)
-                    os.chown(rom, u.pw_uid, u.pw_gid, follow_symlinks=False)
-        if rom.is_dir():
-            app.run("runuser", "-u", "www-data", "--", "test", "-x", str(rom))
-    if name == "nginx" and args.webroot == "/var/www/website" and args.user:
-        home = Path(pwd.getpwnam(args.user).pw_dir) / "website"
-        if home.is_dir() and app.credentials.yes(f"Gunakan webroot lama {home}?"):
-            args.webroot = str(home)
+        app.drives.directory(
+            "Dokumen/Software/GAMES/STB", pwd.getpwnam(args.user) if args.user else None
+        )
+        app.run(
+            "runuser",
+            "-u",
+            "www-data",
+            "--",
+            "test",
+            "-x",
+            str(app.EXT / "Dokumen/Software/GAMES/STB"),
+        )
     if name == "downloader":
         if active(app, "aria2"):
             raise Pending("Aria2 lama aktif, jangan jalankan dua RPC")
@@ -570,16 +598,31 @@ def stage(app, args, name, folder):
     previous_bot = name == "telegram" and active(app, "ai-monitor.service")
     tx = configure(app, args, name)
     if name == "samba":
-        if not app.capture("pdbedit", "-L", "-u", args.user, optional=True):
-            if not app.credentials.yes(f"Buat kredensial Samba untuk {args.user}?"):
+        if not app.credentials.samba_exists(app, args.user):
+            secret = args.secrets.pop("samba", None)
+            if not secret:
                 raise Pending("akun Samba belum ada")
-            app.run("smbpasswd", "-a", args.user)
+            sp.run(
+                ["smbpasswd", "-s", "-a", args.user],
+                input=(secret + "\n") * 2,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+            app.need(
+                app.credentials.samba_exists(app, args.user),
+                "Akun Samba belum terverifikasi",
+            )
         ensure(app, "smbd", bool(tx), reload=True)
     if name == "moc":
         print(
             "Masuk ulang ke sesi audio. Jalankan moc432. Pemutar bawaan tetap di /usr/bin/mocp."
         )
     if name == "printer":
+        if getattr(args, "lpadmin", False):
+            user = app.account(args.user)
+            if "lpadmin" not in app.capture("id", "-nG", user).split():
+                app.run("usermod", "-a", "-G", "lpadmin", user)
         ensure(app, "cups")
         ensure(app, "avahi-daemon")
         if args.saned_lan:
@@ -589,7 +632,7 @@ def stage(app, args, name, folder):
         print("Uji perangkat dengan lpstat -t dan scanimage -L")
     if name == "telegram":
         try:
-            switch_bot(app, bool(tx))
+            switch_bot(app, bool(tx), getattr(args, "switch_bot", False))
         except BaseException:
             if tx:
                 app.rollback(tx)
@@ -605,16 +648,16 @@ def stage(app, args, name, folder):
         elif not active(app, "cloudflared"):
             raise Pending("konektor vendor belum aktif")
     if name == "tailscale":
-        stage_tailscale(app)
-    if name == "speedtest" and app.credentials.yes(
-        "Jalankan Ookla Speedtest dan tinjau lisensi?"
-    ):
-        app.run("speedtest")
+        stage_tailscale(app, args)
     return bool(tx)
 
 
 def install(app, options):
     names = select(options.modules)
+    if getattr(options, "lpadmin", False):
+        app.need(
+            "printer" in names and options.user, "--lpadmin perlu printer dan --user"
+        )
     if options.sshfs:
         app.need("downloader" in names, "--sshfs memerlukan downloader")
     print("Urutan instalasi:", ", ".join(names))
@@ -634,11 +677,60 @@ def install(app, options):
         )
         return
     app.need(
-        target and (options.dry_run or sys.stdin.isatty()),
+        target,
         "Gunakan terminal Armbian 24 ARM64 dengan systemd",
     )
+    blocked = {}
+    try:
+        cfg = (
+            app.credentials.profile(app)
+            if not options.dry_run or os.geteuid() == 0
+            else {}
+        )
+    except (ValueError, OSError):
+        cfg = {}
+        blocked = {
+            m: "Periksa isi dan izin /etc/all-ai/profile.json"
+            for m in (
+                "drive",
+                "samba",
+                "downloader",
+                "nginx",
+                "nes",
+                "printer",
+                "adguard",
+            )
+        }
+        print("Profil tidak aman atau tidak terbaca, modul terkait ditunda")
+    lan_ip, subnet = lan(app, cfg.get("bind"))
+    bind = options.bind or lan_ip
+    args = SimpleNamespace(
+        **{
+            **vars(options),
+            "user": options.user or cfg.get("user"),
+            "bind": bind,
+            "lan": lan_ip,
+            "subnet": subnet,
+            "automatic": True,
+            "saved_user": cfg.get("user"),
+            "blocked": blocked,
+            "secrets": {},
+            "login": False,
+            "route": False,
+            "cameras": False,
+            "switch_bot": False,
+            "narrow": False,
+            "migrate": False,
+        }
+    )
+    print("IP LAN", lan_ip, "bind", bind)
     if options.dry_run:
         app.audit()
+        if "drive" in names:
+            raw = app.drives.CONFIG.read_text() if app.drives.CONFIG.is_file() else ""
+            keys = app.drives.registered(app.drives.merge(raw, options.uuid))
+            print("UUID terdaftar", ", ".join(keys))
+            app.drives.legacy(app.drives.FSTAB.read_text(), keys)
         pending = set()
         for name in sorted(set(names) & set(app.VENDORS)):
             policy = app.capture("apt-cache", "policy", name, optional=True)
@@ -658,63 +750,74 @@ def install(app, options):
                     app.localdns.adguard(app.AGH.read_text(), busy)
                 except ValueError as exc:
                     print(exc)
-                    if not options.bind:
+                    if bind == "127.0.0.1":
                         raise
                     app.localdns.adguard(
-                        app.AGH.read_text(), busy, app.local_address(options.bind)
+                        app.AGH.read_text(), busy, app.local_address(bind)
                     )
                     print(
                         "Perubahan wildcard DNS memerlukan persetujuan saat instalasi."
                     )
             else:
                 app.localdns.check(busy, "*", 3000, ("tcp",), "AdGuardHome")
-                app.localdns.check(
-                    busy, app.local_address(options.bind or "127.0.0.1"), 53
-                )
+                app.localdns.check(busy, app.local_address(bind), 53)
         return
-    if not app.credentials.yes(
-        "Pasang paket dan terapkan modul tersebut? APT dapat memulai layanan. Siapkan backup dan akses lokal."
-    ):
-        raise Pending("dibatalkan")
+    results = {}
+    try:
+        run_install(app, options, args, names, results)
+    except (ValueError, OSError, sp.SubprocessError) as exc:
+        for name in names:
+            results.setdefault(name, "ditunda: " + args.blocked.get(name, str(exc)))
+        raise
+    finally:
+        args.secrets.clear()
+        summary(app, args, results)
+    app.need(
+        all(v == "selesai" for v in results.values()),
+        "Tahap tertunda/gagal dapat dijalankan ulang dengan --install NAMA",
+    )
+
+
+def run_install(app, options, args, names, results):
     app.capacity.describe()
+    app.capacity.check()
+    app.credentials.collect(app, args, names)
     app.capacity.check()
     app.run("apt-get", "update")
     if set(names) & (
         set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
     ) and not shutil.which("curl"):
-        app.apt({"base"}, True, app.listeners())
+        app.apt({"base"}, True, app.listeners(), automatic=True)
     for name in sorted(set(names) & set(app.VENDORS)):
-        if app.installed(name):
+        if name in args.blocked or app.installed(name):
             continue
         if name == "cloudflared" and Path("/usr/local/bin/cloudflared").exists():
             continue
         policy = app.capture("apt-cache", "policy", name, optional=True)
         if "Candidate:" not in policy or "Candidate: (none)" in policy:
-            plan = app.Plan()
-            app.sources(plan, {name}, True)
-            plan.commit()
+            try:
+                plan = app.Plan()
+                app.sources(plan, {name}, True)
+                plan.commit()
+            except (ValueError, OSError, sp.SubprocessError) as exc:
+                args.blocked[name] = f"Sumber vendor belum siap: {exc}"
     # Include Tailscale in the capacity calculation only (apt-get -s).
-    app.preflight(set(names), bool(options.sshfs))
-    cfg = app.credentials.profile(app)
-    user = options.user or cfg.get("user")
-    if not user and {"samba", "downloader"} & set(names):
-        user = input("Akun Linux biasa untuk Samba dan unduhan > ").strip()
-        app.account(user)
-    if user:
-        app.account(user)
-    bind = options.bind or cfg.get("bind") or "127.0.0.1"
-    if (
-        not options.bind
-        and not cfg.get("bind")
-        and set(names) & {"nginx", "nes", "printer"}
-    ):
-        print(app.capture("ip", "-brief", "-4", "addr"))
-        bind = (
-            input("IP LAN untuk layanan web/JetDirect, Enter untuk loopback > ").strip()
-            or bind
-        )
-    args = SimpleNamespace(**{**vars(options), "user": user, "bind": bind})
-    results = {}
+    selected = set(names) - args.blocked.keys()
+    if selected:
+        try:
+            app.preflight(selected.copy(), bool(options.sshfs))
+        except (ValueError, sp.SubprocessError):
+            # A port or package conflict in one module must not hide unrelated results.
+            for name in sorted(selected):
+                try:
+                    app.preflight({name}, bool(options.sshfs and name == "downloader"))
+                except (ValueError, sp.SubprocessError) as exc:
+                    args.blocked[name] = str(exc)
+            remaining = selected - args.blocked.keys()
+            if remaining:
+                app.preflight(
+                    remaining, bool(options.sshfs and "downloader" in remaining)
+                )
     dirty = False
     with tempfile.TemporaryDirectory() as temp:
         for name in names:
@@ -727,12 +830,11 @@ def install(app, options):
                     name == "tailscale"
                     and "shinobi" in names
                     and results.get("shinobi") != "selesai"
-                    and not app.credentials.yes(
-                        "Shinobi belum selesai. Tetap lanjutkan tahap Tailscale? "
-                        "APT dapat memulai layanan dan memengaruhi percobaan ulang Shinobi."
-                    )
                 ):
-                    raise Pending("menunggu Shinobi atau persetujuan khusus Tailscale")
+                    raise Pending("menunggu Shinobi selesai")
+                if name in args.blocked:
+                    raise Pending(args.blocked[name])
+                verified_storage(app, args, name)
                 if (
                     name == "cloudflared"
                     and Path("/usr/local/bin/cloudflared").exists()
@@ -745,19 +847,24 @@ def install(app, options):
                     True,
                     app.listeners(),
                     sshfs=bool(name == "downloader" and options.sshfs),
+                    automatic=True,
                 )
                 changed = stage(app, args, name, Path(temp))
                 if name in GROUPS:
                     dirty = dirty or changed
                 results[name] = "selesai"
-            except Pending as exc:
+            except (Pending, ValueError) as exc:
                 results[name] = "ditunda: " + str(exc)
             except Exception as exc:
                 results[name] = "gagal: " + (
                     str(exc)
-                    if isinstance(exc, (ValueError, OSError, sp.CalledProcessError))
+                    if isinstance(
+                        exc,
+                        (ValueError, OSError, sp.CalledProcessError, sp.TimeoutExpired),
+                    )
                     else type(exc).__name__
                 )
+            args.secrets.pop(name, None)
             print(name, results[name])
             if name in GROUPS and name == [n for n in names if n in GROUPS][-1]:
                 try:
@@ -768,10 +875,3 @@ def install(app, options):
                     for n in GROUPS:
                         if results.get(n) == "selesai":
                             results[n] = "gagal aktivasi Nginx"
-    print("\nHasil per modul")
-    for key, value in results.items():
-        print(key, value)
-    app.need(
-        all(v == "selesai" for v in results.values()),
-        "Tahap tertunda/gagal dapat dijalankan ulang dengan --install NAMA",
-    )

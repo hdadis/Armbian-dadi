@@ -209,6 +209,10 @@ class Test(unittest.TestCase):
                 self.assertNotEqual(test("mp3", disk).returncode, 0)
             self.assertNotEqual(test("file", "8:2 ext4", bus="mmc").returncode, 0)
             self.assertNotEqual(test("file", "0:4 cifs", "10").returncode, 0)
+            for fs in ("ext2", "ext3", "vfat"):
+                r = test("video", "8:2 " + fs)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual("--max-filesize 4294966272" in r.stdout, fs == "vfat")
             for mode in ["mp3", "m4a", "video", "file"]:
                 r = test(mode, "8:2 ext4")
                 self.assertEqual(r.returncode, 0, r.stderr)

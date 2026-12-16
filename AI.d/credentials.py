@@ -10,6 +10,9 @@ import resource
 import secrets
 import stat
 import sys
+import pwd
+import shutil
+import subprocess as sp
 import warnings
 
 ROOT = Path("/etc/all-ai")
@@ -79,7 +82,7 @@ def defaults(app, args, names):
     args.bind = args.bind or "127.0.0.1"
 
 
-def field(app, plan, name, label, pattern, prefix="", generate=False):
+def field(app, plan, name, label, pattern, prefix="", generate=False, reuse=False):
     old = private(app, name)
     if old is not None:
         prior = old.decode().removesuffix("\n")
@@ -87,6 +90,12 @@ def field(app, plan, name, label, pattern, prefix="", generate=False):
             prior.startswith(prefix) and re.fullmatch(pattern, prior[len(prefix) :]),
             "Isi file lama tidak sesuai format ALL-AI. Periksa manual sebelum mengubahnya.",
         )
+    if reuse and old is not None:
+        return
+    require(
+        not reuse or generate or sys.stdin.isatty(),
+        "Kredensial belum tersedia. Jalankan --install di terminal.",
+    )
     if generate:
         value = secrets.token_hex(32)
     else:
@@ -132,7 +141,7 @@ def adguard(app, plan):
     app.trusted(path.parent)
     raw = app.current(path)
     if raw is None:
-        print("Buat akun pertama melalui wizard resmi AdGuard Home pada port 3000.")
+        print("Gunakan wizard awal --install adguard untuk akun pertama.")
         return
     import bcrypt
     import yaml
@@ -199,39 +208,228 @@ def legacy_tunnel(app):
     return state != "not-found"
 
 
-def edit(app, choice, dry):
-    plan = app.Plan()
-    service = None
-    if choice == "1":
-        field(app, plan, "token", "Token bot Telegram", r"[0-9]+:[A-Za-z0-9_-]{30,128}")
-        field(app, plan, "owner", "ID pengguna Telegram", r"[1-9][0-9]{0,18}")
-        service = "ai-monitor"
-    elif choice == "2":
-        generate = yes("Buat rahasia acak baru untuk Aria2? Nilai tidak ditampilkan.")
-        field(
-            app,
-            plan,
+FIELDS = {
+    "1": [
+        ("token", "Token bot Telegram", r"[0-9]+:[A-Za-z0-9_-]{30,128}"),
+        ("owner", "ID pengguna Telegram", r"[1-9][0-9]{0,18}"),
+    ],
+    "2": [
+        (
             "aria.conf",
             "Rahasia RPC Aria2 (32+ karakter)",
             r"[A-Za-z0-9_-]{32,256}",
             "rpc-secret=",
-            generate,
         )
-        service = "ai-aria2"
-    elif choice == "3":
-        print("Tunnel yang dikelola Cloudflare. Unit cloudflared lama tidak diubah.")
+    ],
+    "3": [("tunnel", "Token tunnel Cloudflare", r"[A-Za-z0-9_+/-]{40,4096}={0,2}")],
+}
+
+
+def save(app, plan):
+    if plan.files:
+        ROOT.mkdir(mode=0o700, exist_ok=True)
+        for path in plan.files:
+            private(app, path.name)
+        plan.commit()
+
+
+def ensure_account(app, name, interactive):
+    require(
+        isinstance(name, str) and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", name),
+        "Nama akun Linux belum valid",
+    )
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
         require(
-            not legacy_tunnel(app),
-            "Unit lama terdeteksi. Kelola tunnel tersebut melalui Cloudflare.",
+            interactive
+            and yes(
+                f"Buat akun Linux biasa {name} tanpa sudo dan dengan sandi login terkunci?"
+            ),
+            "Pembuatan akun belum disetujui",
         )
-        field(
-            app,
-            plan,
-            "tunnel",
-            "Token tunnel Cloudflare",
-            r"[A-Za-z0-9_+/-]{40,4096}={0,2}",
+        require(
+            not os.path.lexists("/home/" + name),
+            "Home lama dipertahankan. Periksa akun manual.",
         )
-        service = "ai-cloudflared"
+        app.run("useradd", "--create-home", "--shell", "/bin/bash", "--", name)
+    return app.account(name)
+
+
+def samba_exists(app, user):
+    if not shutil.which("pdbedit"):
+        return False
+    return any(
+        row.split(":", 1)[0] == user
+        for row in app.capture("pdbedit", "-L", optional=False).splitlines()
+    )
+
+
+def collect(app, args, names):
+    """Single intake. Existing credentials remain on disk, missing services are independent."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    print(
+        "ALL-AI • Kredensial awal. Enter melewati isian kosong. Nilai lama yang valid tetap digunakan."
+    )
+
+    def handle(modules, action):
+        if modules & (set(names) - args.blocked.keys()):
+            try:
+                action()
+            except (
+                ValueError,
+                OSError,
+                EOFError,
+                getpass.GetPassWarning,
+                sp.SubprocessError,
+            ) as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, InputError)
+                    else "Periksa akun atau kredensial melalui --credentials"
+                )
+                args.blocked.update({m: reason for m in modules})
+
+    def linux():
+        cfg = profile(app)
+        name = args.user or cfg.get("user") or os.environ.get("SUDO_USER")
+        if not name or name == "root":
+            name = (
+                input("Akun Linux biasa untuk penyimpanan dan Samba > ").strip()
+                if tty
+                else ""
+            )
+        name = ensure_account(app, name, tty)
+        if cfg.get("user") != name:
+            cfg["user"] = name
+            plan = app.Plan()
+            plan.add(ROOT / PROFILE, json.dumps(cfg) + "\n", 0o600, replace=True)
+            save(app, plan)
+        args.user = name
+
+    account_modules = {"samba", "downloader"}
+    if (
+        args.user
+        or args.saved_user
+        or os.environ.get("SUDO_USER") not in (None, "root")
+    ):
+        account_modules.add("drive")
+    handle(account_modules, linux)
+    if set(args.blocked) & account_modules:
+        args.user = None
+
+    def samba():
+        if args.user and not samba_exists(app, args.user):
+            secret = hidden("Sandi Samba baru untuk " + args.user) if tty else ""
+            require(
+                secret and not any(c in secret for c in "\r\n\0"),
+                "Sandi Samba belum diisi",
+            )
+            args.secrets["samba"] = secret
+
+    handle({"samba"}, samba)
+
+    def values():
+        if choice == "3" and legacy_tunnel(app):
+            return
+        plan = app.Plan()
+        for spec in FIELDS[choice]:
+            field(app, plan, *spec, generate=choice == "2", reuse=True)
+        save(app, plan)
+
+    for module, choice in (
+        ("downloader", "2"),
+        ("cloudflared", "3"),
+        ("telegram", "1"),
+    ):
+        if module not in args.blocked:
+            handle({module}, values)
+
+    def adguard_initial():
+        if app.AGH.exists():
+            return
+        require(tty, "Akun awal AdGuard belum tersedia")
+        username = input("Nama admin AdGuard baru (Enter untuk tunda) > ").strip()
+        require(
+            re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", username),
+            "Nama admin AdGuard belum valid",
+        )
+        password = hidden("Sandi admin AdGuard baru (12–72 byte)")
+        require(12 <= len(password.encode()) <= 72, "Sandi AdGuard perlu 12–72 byte")
+        args.secrets["adguard"] = (username, password)
+
+    handle({"adguard"}, adguard_initial)
+
+    def consent(label):
+        return tty and yes(label)
+
+    if "telegram" in names and "telegram" not in args.blocked:
+        if (
+            app.deploy.active(app, "armbianbot")
+            or app.capture("systemctl", "is-enabled", "armbianbot", optional=True)
+            == "enabled"
+        ):
+            args.switch_bot = consent(
+                "Alihkan bot lama ke ALL-AI tanpa menghapus filenya?"
+            )
+    if "refresh" in names and (
+        any(app.refresh.legacy_cron()) or app.refresh.legacy_timers()
+    ):
+        args.migrate = consent(
+            "Cadangkan dan migrasikan jadwal REFRESH lama yang dikenali?"
+        )
+    if "shinobi" in names:
+        args.cameras = (
+            Path(app.SYSTEM + app.cctv.UNIT).is_file() and app.cctv.TARGET.is_mount()
+        )
+        if not args.cameras:
+            args.cameras = consent(
+                "Image dan DB sudah dicadangkan, kamera berhenti, dan pengaman videos kosong boleh dipasang?"
+            )
+    if "adguard" in names and "adguard" not in args.blocked and app.AGH.is_file():
+        try:
+            hosts, _ = app.localdns.endpoints(app.AGH.read_text())
+            if set(hosts) & {"0.0.0.0", "::", "*"}:
+                try:
+                    app.localdns.adguard(app.AGH.read_text(), app.listeners())
+                except ValueError:
+                    args.narrow = consent(
+                        f"Bila wildcard DNS bertabrakan, batasi AdGuard ke {args.bind}? Akses antarmuka lain dapat terputus."
+                    )
+        except ImportError:
+            pass
+        except Exception:
+            args.blocked["adguard"] = "Periksa konfigurasi DNS AdGuard"
+    if (
+        "tailscale" in names
+        and ("shinobi" not in names or args.cameras)
+        and not Path("/var/lib/tailscale/tailscaled.state").exists()
+    ):
+        args.login = consent(
+            "Node Tailscale baru, izinkan login resmi dan Tailscale SSH saat tahapnya tiba?"
+        )
+        if args.login and args.subnet:
+            args.route = consent(
+                f"Iklankan subnet LAN {args.subnet} dan izinkan IPv4 forwarding?"
+            )
+
+
+def edit(app, choice, dry):
+    plan = app.Plan()
+    service = None
+    if choice in FIELDS:
+        generate = choice == "2" and yes(
+            "Buat rahasia acak baru untuk Aria2? Nilai tidak ditampilkan."
+        )
+        if choice == "3":
+            require(
+                not legacy_tunnel(app),
+                "Unit lama terdeteksi. Kelola tunnel tersebut melalui Cloudflare.",
+            )
+        for spec in FIELDS[choice]:
+            field(app, plan, *spec, generate=generate)
+        service = {"1": "ai-monitor", "2": "ai-aria2", "3": "ai-cloudflared"}[choice]
     elif choice == "4":
         network(app, plan)
     elif choice == "5":

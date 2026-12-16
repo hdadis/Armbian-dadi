@@ -2,7 +2,7 @@
 
 Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap file, sehingga modul ditempatkan di `AI.d`. Jangan jalankan lewat pipe dari internet. Tinjau checkout dan gunakan salinan tepercaya yang tidak dapat ditulis pengguna lain sebelum menjalankan sebagai root. Rilis ini untuk uji perangkat, lihat [laporan](REPORT.md).
 
-Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**. Lihat [Pusat kredensial](#pusat-kredensial).
+Jalankan **`sudo bash ALL-AI --install`** dari checkout ini untuk memasang atau melanjutkan profil lengkap. Satu wizard di awal mengumpulkan isian yang belum tersedia. Untuk mengubah nilai tersimpan, gunakan [pusat kredensial](#pusat-kredensial) dengan `sudo bash ALL-AI --credentials`.
 
 ## Profil FiberHome HG680P
 
@@ -37,7 +37,7 @@ refresh --dry-run
 | Cache disk Aria2 | 2 MiB | 4 MiB |
 | Paket per pembacaan metadata APT | 48 | 128 |
 
-Di atas 2048 MiB, nilai Nginx dipertahankan dan batas aplikasi lain mengikuti kolom 2 GB. Nilai worker numerik, termasuk nilai 2 yang pernah diterapkan versi lama, tetap dipertahankan. Jika cache AdGuard lebih besar dari profil, mode terpandu meminta izin untuk menurunkannya. Tekan Enter untuk mempertahankan nilainya. Cache nol tetap nonaktif. File Unbound, Samba dan downloader yang dikenali sebagai keluaran ALL-AI dapat dimigrasikan melalui transaksi file. Perubahan lokal yang tidak dikenali menghentikan penimpaan.
+Di atas 2048 MiB, nilai Nginx dipertahankan dan batas aplikasi lain mengikuti kolom 2 GB. Nilai worker numerik, termasuk nilai 2 yang pernah diterapkan versi lama, tetap dipertahankan. Cache AdGuard mengikuti profil bila belum diatur. Nilai eksplisit pengguna dipertahankan, termasuk nol. File Unbound, Samba dan downloader yang dikenali sebagai keluaran ALL-AI dapat dimigrasikan melalui transaksi file. Perubahan lokal yang tidak dikenali menghentikan penimpaan.
 
 REFRESH tetap memperingatkan pada 15% RAM tersedia, sekitar 120 MiB dari 803 MiB dan 276 MiB dari 1843 MiB. Pengaman APT 384 MiB, Shinobi 640 MiB, cadangan eMMC, urutan Shinobi sebelum Tailscale dan konfigurasi ZRAM tetap berlaku pada kedua profil. Angka cache tidak membatasi seluruh memori proses.
 
@@ -54,18 +54,18 @@ sudo bash ALL-AI --install --dry-run
 Periksa profil, anggaran, daftar dependensi dan versi lama → baru. Jika sudah sesuai dan tersedia image cadangan, jalankan `sudo bash ALL-AI --install` di terminal lokal. Untuk tahap tertentu, misalnya `sudo bash ALL-AI --install base`. Simulasi membaca indeks yang ada. Instalasi terpandu menyegarkan indeks sehingga rencana saat pemasangan bisa berbeda.
 
 * `--install` dan `--prepare` hanya meminta paket yang belum terpasang. Tidak ada `apt upgrade` atau `full-upgrade`. Pembaruan paket lama harus terkait dengan kebutuhan versi dependensi tahap itu dan berasal dari Jammy Updates atau Security. Sumber vendor tetap bisa menyediakan aplikasi baru. Paket lama dari sumber lain atau relasi yang tidak bisa dibuktikan memerlukan peninjauan manual.
-* Persetujuan pemasangan awal tidak menyetujui pembaruan dependensi. Setiap tahap yang perlu mengubah versi menampilkan daftar dan meminta `y` atau `Y`. Enter menolak transaksi tersebut. Modul independen dapat lanjut dan meminta izin tersendiri. Tahap yang ditolak tetap dilaporkan dan dapat diulang.
+* `--install` menjalankan pemasangan otomatis, termasuk pembaruan dependensi yang lulus pemeriksaan. Daftar versi lama → baru tetap dicetak. Tinjau dahulu dengan `--install --dry-run`. Mode terpisah `--prepare` tetap meminta persetujuan bila ada pembaruan dependensi.
 * Penghapusan, downgrade, penimpaan paket yang ditahan serta perubahan kernel, DTB, bootloader, firmware dan paket inti Armbian diblokir. Jangan melepas proteksi untuk memaksa pemasangan. Periksa sumber APT dan ketergantungan paket bila rencana ditolak.
-* Sebelum eksekusi, installer mengulang simulasi dan memeriksa kembali RAM serta ruang root. Anggaran mencakup ukuran penuh versi baru beserta arsipnya tanpa mengurangi ukuran versi lama. Pemeriksaan sementara di `/run` membandingkan transaksi APT dengan versi yang disetujui sebelum dpkg. Bila rencana berubah atau pemeriksaan tidak bisa dijalankan, ulangi dry-run dan periksa penyebabnya. Tidak ada pengaturan APT permanen yang dipasang untuk pemeriksaan ini.
+* Sebelum eksekusi, installer mengulang simulasi dan memeriksa kembali RAM serta ruang root. Anggaran mencakup ukuran penuh versi baru beserta arsipnya tanpa mengurangi ukuran versi lama. Pemeriksaan sementara di `/run` membandingkan transaksi APT dengan versi hasil validasi sebelum dpkg. Bila rencana berubah atau pemeriksaan tidak bisa dijalankan, ulangi dry-run dan periksa penyebabnya. Tidak ada pengaturan APT permanen yang dipasang untuk pemeriksaan ini.
 * `--rollback` memulihkan file konfigurasi yang dicadangkan. Perubahan paket dan efek skrip vendor memerlukan pemulihan tersendiri dari image. Instalasi resmi Shinobi tetap berjalan di luar kebijakan transaksi paket ALL-AI. Tinjau sebelum menyetujuinya.
 
 ### Rekaman Shinobi di HDD
 
 Pengaman ini hanya mencakup `/home/Shinobi/videos` pada instalasi standar. Hentikan kamera dan penulis rekaman sebelum konfigurasi. Periksa tujuan setiap monitor dan penyimpanan tambahan secara terpisah. Jika ada rekaman lama, lokasi kustom, symlink atau mount lain, installer tidak memindahkan rekaman. Pertahankan cadangan dan lakukan migrasi terencana.
 
-1. Pastikan HDD USB lokal terpasang di /mnt/External, UUID terbaca, dan sedikitnya 4 GiB bebas. Jalankan `sudo bash ALL-AI --install shinobi` saat siap. Instalasi lama yang dikenali melewati installer vendor. Untuk instalasi baru, pemeriksaan awal membutuhkan 2 GiB root bebas dan 640 MiB RAM tersedia. Kebutuhan nyata dari npm dan MariaDB bisa lebih tinggi.
-2. Gunakan installer resmi interaktif. Tunda autostart kamera. Setelah installer selesai, setujui pengaman hanya jika direktori rekaman standar kosong dan tidak sedang ditulis. ALL-AI memakai `chattr +i` pada direktori kosong yang mendasari mount di ext4. Atribut ini menolak pembuatan rekaman di eMMC ketika bind mount tidak ada. Hanya direktori itu yang diberi atribut.
-3. Layanan `ai-cctv.service` memeriksa UUID, perangkat USB, mount dan ruang sebelum melakukan bind dari `/mnt/External/Shinobi/videos`. Periksa hasilnya sebelum mulai merekam.
+1. Pastikan HDD USB lokal terpasang di /mnt/External, UUID terdaftar di `drives.conf`, dan sedikitnya 4 GiB bebas. Jalankan `sudo bash ALL-AI --install shinobi` saat siap. Instalasi lama yang dikenali melewati installer vendor. Untuk instalasi baru, pemeriksaan awal membutuhkan 2 GiB root bebas dan 640 MiB RAM tersedia. Kebutuhan nyata dari npm dan MariaDB bisa lebih tinggi.
+2. Di wizard awal, setujui pengaman hanya sesudah mencadangkan sistem dan memastikan kamera berhenti. Ikuti dialog installer resmi Shinobi. Tunda autostart kamera. Pengaman memerlukan direktori rekaman standar kosong untuk pemasangan bind pertama. ALL-AI memakai `chattr +i` pada direktori kosong yang mendasari mount di ext4. Atribut ini menolak pembuatan rekaman di eMMC ketika bind mount tidak ada. Hanya direktori itu yang diberi atribut.
+3. Layanan `ai-cctv.service` memeriksa ulang UUID aktif terhadap daftar tepercaya saat automount terpasang, lalu memeriksa, perangkat USB, mount dan ruang sebelum melakukan bind dari `/mnt/External/Shinobi/videos`. Periksa hasilnya sebelum mulai merekam.
 
 ```bash
 systemctl status ai-cctv.service --no-pager
@@ -94,36 +94,70 @@ Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan p
 
 * Di luar target, `--install --dry-run` menampilkan urutan dan dependensi dasar saja. Di target, perintah itu juga membaca inventaris dan menyimulasikan APT sejauh indeks tersedia. Gunakan dry-run per modul untuk memeriksa rencana file setelah prasyarat siap.
 * Tanpa nama modul, pemasangan mencakup seluruh profil. Untuk sebagian saja, misalnya `sudo bash ALL-AI --install telegram`. Ini juga menyiapkan REFRESH. AdGuard menarik Unbound dan downloader menarik AriaNg. Aplikasi web berbagi satu Nginx. Jangan menjalankan dua installer sekaligus.
-* Ikuti prompt UUID, akun, alamat LAN, integrasi aplikasi dan kredensial. Enter menolak konfirmasi opsional. Kredensial yang valid secara format tetap dipakai. Wizard terpisah tersedia lewat `sudo bash ALL-AI --credentials`. Installer tidak mengimpor token yang pernah disimpan di kode lama.
-* Urutan hasil mencantumkan modul selesai, ditunda, atau gagal. Modul yang independen dapat berlanjut. Jika ada tahap yang ditunda atau gagal, perintah keluar dengan status gagal. Perbaiki prasyarat lalu ulangi tahap itu dengan `--install NAMA`. Selesai berarti langkah installer selesai, bukan verifikasi perangkat atau login klien.
+* Wizard awal memakai akun biasa dari `--user`, profil atau `SUDO_USER`. Bila nama belum ada, Anda dapat menyetujui pembuatan akun tanpa sudo dengan sandi login terkunci. Home lama tidak diambil alih. Kata sandi Samba terpisah. Akun Samba lama yang dikenali melalui `pdbedit` dipertahankan.
+* Nilai yang valid dipakai kembali. Rahasia RPC baru dibuat acak jika belum ada. Masukkan token Telegram, ID pemilik, token tunnel dan akun admin AdGuard hanya jika diminta. Sandi baru diketik dua kali secara tersembunyi. Sandi Samba dan AdGuard hanya diteruskan saat tahap terkait. Input kosong yang diperlukan atau terminal noninteraktif dapat menunda modul. Token lama dari kode tidak diimpor.
+* IP LAN IPv4 privat dipilih dari antarmuka aktif. Alamat profil yang masih valid diutamakan, lalu metrik rute bawaan. Tunnel, loopback dan antarmuka virtual umum dikecualikan. Jika tidak ada LAN yang cocok, bind memakai `127.0.0.1`. Pakai `--bind 127.0.0.1` untuk memaksa lokal. Periksa firewall sebelum membuka situs web, NES atau DNS di LAN. RPC Aria2 dan AriaNg tetap lokal.
+* Konfigurasi standar, integrasi, cache awal dan timer yang aman berjalan otomatis. Wizard memisahkan keputusan yang berdampak pada akses, data atau layanan lama, termasuk pengalihan bot, migrasi jadwal, konflik wildcard DNS, pengaman kamera dan login atau rute node baru. Dialog vendor Shinobi dan autentikasi eksternal tetap berlaku.
+* Urutan hasil mencantumkan modul selesai, ditunda, atau gagal. Ringkasan memuat alasan, RAM, ruang bebas root/eMMC, IP LAN, bind, UUID dan filesystem aktif. Modul yang independen dapat berlanjut. Jika ada tahap yang ditunda atau gagal, perintah keluar dengan status gagal. Perbaiki prasyarat lalu ulangi tahap itu dengan `--install NAMA`. Selesai berarti langkah installer selesai, bukan verifikasi perangkat atau login klien.
 * Ketika berkas konfigurasi sudah identik, penulisan dilewati. Layanan yang sedang aktif hanya dimuat ulang bila diperlukan. Aktivasi mengubah status systemd. Simpan ID transaksi dan status layanan lama. Rollback berkas berlaku per tahap, bukan transaksi atomik untuk semua paket dan layanan.
+
+### Automount USB dan melanjutkan instalasi
+
+Untuk perangkat yang sudah terpasang sebagian, cadangkan sistem dan periksa `lsblk -o NAME,TRAN,FSTYPE,FSVER,UUID,MOUNTPOINTS`. Jalankan kembali profil lengkap atau tahap yang tertunda. Contoh untuk memeriksa penyimpanan dan memasang integrasinya saja dengan akun biasa yang akan memakai HDD.
+
+```bash
+sudo bash ALL-AI --install --dry-run drive
+sudo bash ALL-AI --install drive --user NAMA_AKUN
+sudo cat /etc/all-ai/drives.conf
+findmnt -M /mnt/External
+sudo journalctl -b -u 'ai-drives@*' --no-pager
+```
+
+`--install drive` menyimpan daftar di `/etc/all-ai/drives.conf` milik root dengan mode 0600. Tambahkan satu UUID per baris lewat `sudo nano /etc/all-ai/drives.conf` atau gunakan `--install drive --uuid UUID_USB`. Verifikasi pemilik media lebih dahulu. UUID dapat disalin, jadi batasi akses fisik USB. Pembaruan mempertahankan komentar dan UUID tambahan. Saat target kosong, urutan prioritas bawaan ialah
+
+```text
+5E5E85795E854AAB
+EAFE72BDFE72819D
+1E4C64934C64678B
+104A4F424A4F23B6
+6CFC6F3FFC6F02A6
+```
+
+UUID tambahan mengikuti urutan file. Installer menjalankan `ai-drives@boot.service`, yang juga aktif saat boot. Aturan udev `90-all-ai-drives.rules` memicu unit sekali jalan per perangkat USB saat terhubung. Kunci di `/run` mencegah balapan antarunit. Urutan berlaku untuk media yang sudah terdeteksi saat pemilihan. Media yang datang belakangan tidak menggantikan mount aktif. Tanpa HDD, unit selesai tanpa menunggu perangkat. Installer melaporkan tahap yang masih menunggu media.
+
+* Hanya USB terdaftar boleh dipasang ke `/mnt/External`. UUID ganda, direktori berisi data, symlink, driver tidak tersedia dan mount yang tidak sesuai ditolak. Disk yang digunakan di tempat lain dilewati. Jalur otomatis tidak menambahkan entri fstab. Hanya satu baris lama dengan pola ALL-AI yang dikenali dan UUID terdaftar dapat dimigrasikan melalui transaksi cadangan. Tinjau konflik lain secara manual. Jangan mencampur dengan mode statis `--apply drive`.
+* EXT2, EXT3, EXT4, XFS dan Btrfs mempertahankan izin POSIX. EXT2/3 dapat memakai driver ext4 bila perlu. NTFS memakai ntfs3 atau ntfs-3g tanpa recovery otomatis. exFAT memakai kernel atau exfat-fuse bila tersedia. FAT32 memerlukan vfat dan identifikasi FAT32. Ketiganya memakai UID/GID akun serta mask saat mount. Tanpa akun, pemilik mount adalah root. Tidak ada chmod/chown rekursif, perbaikan paksa atau format.
+* Tanpa mount terverifikasi, modul media lokal ditunda. Pengaman unduhan tetap memeriksa tujuan, asal USB dan ruang bebas. Pada FAT32 batas satu file 4.294.967.295 byte. Downloader membatasi proses hingga 4.294.966.272 byte dan yt-dlp melewati berkas yang diketahui lebih besar. Konversi atau unduhan tanpa informasi ukuran bisa gagal. CCTV ditunda pada FAT32. SSHFS eksplisit hanya untuk tujuan IDM.
+* Untuk mengganti media, hentikan kamera, unduhan dan akses klien terlebih dahulu. Periksa kedua mount dengan `findmnt`. Lepaskan bind ALL-AI di `/home/Shinobi/videos` lebih dahulu lalu mount HDD dengan umount biasa jika aman. Jangan cabut paksa. Sambungkan pengganti atau jalankan `sudo systemctl start ai-drives@boot.service` untuk memilih ulang. Unit mencoba menyiapkan direktori aplikasi terpasang dan memulai kembali layanan ALL-AI yang enabled. Periksa `findmnt`, `systemctl status ai-aria2` dan jurnal CCTV sebelum mulai merekam. Unit CCTV sekali jalan boleh kembali inactive setelah sukses. Tidak ada penyalinan data antar-HDD.
+* Ulangi `sudo bash ALL-AI --install` untuk modul yang belum pernah selesai. Binary, paket dan konfigurasi yang sudah sesuai dipakai kembali. Unit CCTV lama dengan UUID tetap hanya dimigrasikan bila cocok dengan keluaran ALL-AI yang dikenali. Perubahan lokal yang tidak dikenali memerlukan tinjauan manual.
+* Untuk membatalkan pemasangan automount baru, hentikan akses, nonaktifkan `sudo systemctl disable ai-drives@boot.service`, pulihkan transaksi terkait dalam urutan terbalik lewat `sudo bash ALL-AI --rollback tx-ID`, lalu jalankan `sudo udevadm control --reload-rules`. Periksa fstab sebelum reboot. Menonaktifkan unit boot saja tidak menonaktifkan aturan hotplug. Rollback tidak melepas mount, menghapus akun atau membatalkan paket.
 
 ### Urutan Shinobi dan Tailscale
 
 Enam tahap terakhir profil lengkap berjalan dalam urutan **Speedtest → Cloudflared → Shinobi → Tailscale → REFRESH → Telegram**. Pemilik HG680P pernah mengalami kegagalan installer resmi Shinobi saat Tailscale sudah terpasang. Bila kedua modul dipilih, urutan di atas berlaku sekalipun nama modul ditulis terbalik.
 
-Sumber dan indeks APT vendor dapat disiapkan lebih awal agar simulasi `apt-get -s` dapat menghitung anggaran profil lengkap. Paket Tailscale baru boleh dipasang dan layanannya diaktifkan pada tahap Tailscale. Persetujuan awal profil tidak mengizinkan melewati Shinobi.
+Sumber dan indeks APT vendor dapat disiapkan lebih awal agar simulasi `apt-get -s` dapat menghitung anggaran profil lengkap. Paket Tailscale baru boleh dipasang dan layanannya diaktifkan pada tahap Tailscale. Tahap ini menunggu keberhasilan Shinobi bila keduanya dipilih.
 
 * Bila tahap Shinobi selesai, installer lanjut ke Tailscale.
-* Bila paket, installer resmi atau pengaman rekaman Shinobi gagal atau ditunda, installer meminta konfirmasi khusus sebelum menjalankan APT untuk Tailscale. Tekan Enter untuk menunda Tailscale. Hanya jawaban `y` atau `Y` yang mengizinkan lanjut. REFRESH dan Telegram yang dipilih tetap diproses. Status Shinobi tetap tercantum dan hasil keseluruhan tetap gagal hingga tahap yang tertunda atau gagal ditangani.
+* Bila paket, installer resmi atau pengaman rekaman Shinobi gagal atau ditunda, Tailscale otomatis ditunda sebelum pemasangan paket tanpa pertanyaan lanjutan. REFRESH dan Telegram yang dipilih tetap diproses.
 * Untuk mencoba kembali kedua modul gunakan `sudo bash ALL-AI --install shinobi tailscale`. Periksa dahulu jika percobaan sebelumnya meninggalkan instalasi Shinobi parsial. Mode `--prepare` menolak kedua modul dalam satu perintah. Pilihan Tailscale saja tetap tersedia. ALL-AI tidak mencopot atau menghentikan Tailscale yang sudah aktif sebelum instalasi.
 
 ### Pilihan per komponen
 
 | Komponen | Perilaku instalasi terpandu |
 |---|---|
-| Drive | Mount yang sudah aktif dipertahankan bila UUID tidak dipilih. Untuk disk baru, tentukan UUID USB. Hanya /mnt/External yang dipasang. NTFS dan exFAT baru memakai UID/GID pengguna bila diberikan. |
-| Unbound dan AdGuard | Unbound lokal diuji sebelum integrasi. AdGuard Home ARM64 v1.0.2 diambil dari rilis resmi dengan SHA-256 tetap. Selesaikan wizard vendor untuk akun pertama, interface dan DHCP. Jangan mengaktifkan server DHCP kedua. Entri DHCP lama dipertahankan. Filter dan daftar pengecualian lama merupakan dua pilihan terpisah. Tinjau AI.d/allowlist.txt sebelum mengaktifkan `--exceptions`. |
-| Samba | Gunakan akun yang sudah ada. Bila root media tidak dapat ditulis pengguna, installer mencoba membuat folder baru Bersama. Tidak mengubah permission pohon data lama. |
+| Drive | [Automount USB](#automount-usb-dan-melanjutkan-instalasi) memakai daftar UUID dan mempertahankan mount aktif. |
+| Unbound dan AdGuard | Unbound lokal diuji lebih dahulu. AdGuard Home ARM64 v1.0.2 memakai rilis resmi dan SHA-256 tetap. Instalasi baru memakai akun wizard awal, panel pada IP bind port 3000, DNS port 53 dan DHCP nonaktif. Pertahankan DHCP lama. Filter dan pengecualian opsional melalui `--blocklists` dan `--exceptions`. Tinjau AI.d/allowlist.txt. |
+| Samba | Akun pilihan wizard dan direktori Bersama di HDD. Izin pohon data lama tetap. |
 | MOCP | Jika PulseAudio tersedia, pertahankan. Bila tidak ada penyedia Pulse, sertakan PipeWire-Pulse dan WirePlumber. Buka sesi pengguna baru, pilih sink tanpa filter pitch, hentikan pemutar lama saat aman dan jalankan `mocp` atau `moc432`. Wrapper lokal hanya dibuat jika nama kosong. `/usr/bin/mocp` tetap tersedia. |
-| Printer | CUPS dan Avahi diaktifkan. Hak lpadmin serta JetDirect memerlukan pilihan. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
-| Nginx dan NES | Situs pertama mendapat halaman awal bila /var/www/website belum ada. Jika memakai webroot lama, periksa akses www-data. Untuk NES sediakan ROM dan BIOS sendiri. Daftar 58 permainan tidak menyertakan file game. |
+| Printer | CUPS dan Avahi diaktifkan. Gunakan `--user NAMA_AKUN --lpadmin` hanya untuk memberi hak pengelola printer dan `--jetdirect` untuk USB yang tidak dikuasai CUPS. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
+| Nginx dan NES | Situs pertama mendapat halaman awal bila /var/www/website belum ada. Jika memakai `--webroot /home/USER/website`, periksa akses www-data. Untuk NES sediakan ROM dan BIOS sendiri. Daftar 58 permainan tidak menyertakan file game. |
 | Downloader | Aria2 RPC lokal menyimpan sesi privat di /var/lib/ai-aria2. AriaNg AllInOne 1.3.15 memakai hash rilis tetap. Perintah yt, ytmp3, ytm4a dan ytlog dipasang jika nama tersedia. Log tugas latar belakang ada di disk tujuan. |
 | Speedtest | Gunakan paket vendor, lalu pilih sendiri apakah ingin menjalankan pengukuran dan membaca lisensi. |
 | Cloudflared | Gunakan satu konektor. Instalasi manual atau tunnel vendor yang telah ada tidak digandakan. |
 | Shinobi | Dijalankan sebelum Tailscale secara interaktif dengan launcher resmi tanpa perubahan. Hindari mode touchless. Aktivasi pada mesin yang sudah mempunyai DB atau konflik port dibatasi. |
 | Tailscale | Node baru dapat mengaktifkan SSH dan mengiklankan subnet lokal dengan konfirmasi forwarding. Node yang sudah online dipertahankan. Setujui rute dan kebijakan akses di konsol admin. |
-| REFRESH dan Telegram | Satu proses polling dan satu sumber logika pemeliharaan. Lihat menu dan prosedur migrasi di bawah. Timer tetap opt-in. |
+| REFRESH dan Telegram | Satu proses polling dan satu sumber logika pemeliharaan. Lihat menu dan prosedur migrasi di bawah. Timer diaktifkan setelah validasi dan pemeriksaan jadwal. |
 
 Bila IDM berada di server lain, contoh `sudo bash ALL-AI --install downloader --user USER --sshfs pengguna@server:/data/IDM`. Gunakan akun server non-root dengan autentikasi SSH noninteraktif yang sudah disiapkan administrator dan host key yang sudah diverifikasi. Jangan kirim password di argumen. Tujuan harus kosong dan tidak memiliki entri mount lain. Tidak ada key yang dibuat atau disalin otomatis. SSHFS ini khusus IDM. Samba dan NES masih memerlukan media di /mnt/External.
 
@@ -179,7 +213,7 @@ Gunakan argumen di kolom pertama setelah `--dry-run` dan `--apply`. Untuk `--pre
 
 | Modul dan argumen | Langkah dan validasi |
 |---|---|
-| `drive --uuid UUID_USB` | Gunakan UUID dari lsblk. Siapkan /mnt/External kosong atau sudah terpasang pada USB yang sama. Periksa fstab lalu jalankan `sudo mount /mnt/External` hanya jika belum terpasang. Periksa `findmnt -M /mnt/External`. Tidak memformat atau memperbaiki filesystem. |
+| `drive --uuid UUID_USB` | Mode statis lanjutan tanpa automount ALL-AI. Gunakan UUID dari lsblk. Siapkan /mnt/External kosong atau sudah terpasang pada USB yang sama. Periksa fstab lalu jalankan `sudo mount /mnt/External` hanya jika belum terpasang. Periksa `findmnt -M /mnt/External`. Tidak memformat atau memperbaiki filesystem. |
 | `samba --user USER` | Mount lebih dahulu. Share External-AI memakai akun biasa yang sudah punya hak filesystem dan Samba. Periksa `testparm -s`, lalu `sudo smbcontrol all reload-config` untuk Samba aktif. Uji akses akun dan penolakan tamu. Izin NTFS harus diatur di opsi mount pemilik. |
 | `moc` | Jalankan `moc432` dari sesi pengguna dengan server PulseAudio **atau** PipeWire-Pulse yang sudah bekerja. Pilih sink biasa tanpa filter pitch. Memakai direktori ~/.moc atau ~/.moc432 lama bila hanya itu yang tersedia. Tidak mengonversi musik. |
 | `printer` | Periksa `lpstat -t`, `scanimage -L`, cetak dan scan. Driver Canon khusus yang sudah ada dipertahankan. Untuk instalasi baru dengan /dev/usb/lp0, gunakan `printer --jetdirect --bind IP_LAN` lalu `sudo systemctl enable --now p910nd` jika tidak ada JetDirect lain. Pastikan CUPS tidak menguasai perangkat yang sama. Batasi TCP 9100 ke LAN tepercaya karena tanpa autentikasi. |
@@ -205,7 +239,7 @@ sudo ss -Hlnutp 'sport = :53 or sport = :5335 or sport = :3000'
 getent ahostsv4 example.org
 ```
 
-Gunakan IP LAN perangkat yang stabil, misalnya ganti `192.168.1.40` di bawah dengan alamat yang terlihat pada antarmuka LAN. Opsi `--install adguard` otomatis mengerjakan Unbound lebih dahulu. Buka wizard hanya di jaringan tepercaya. Di wizard pilih IP LAN tersebut untuk DNS port 53. Jangan pilih semua antarmuka atau opsi perbaikan yang mematikan stub sistem. Tentukan sandi admin dan batasi akses panel web.
+`--install adguard` menyiapkan Unbound lebih dahulu. Alamat LAN terdeteksi otomatis. Contoh ini memakai `--bind` untuk memilih satu alamat secara eksplisit. Ganti `192.168.1.40` dengan alamat yang benar. Batasi akses panel pada jaringan tepercaya. Jika wizard vendor sudah aktif dari instalasi lama, selesaikan dahulu dengan alamat spesifik tanpa mematikan stub sistem.
 
 ```bash
 IP_LAN=192.168.1.40
@@ -233,7 +267,7 @@ Lanjutkan dengan `sudo bash ALL-AI --install` atau pilih modul yang tersisa. Pen
 * Stub `systemd-resolved` di `127.0.0.53:53` dapat tetap aktif. ALL-AI tidak menulis `/etc/resolv.conf`, tidak mengubah NetworkManager, dan tidak mematikan stub. File biasa dengan `nameserver 8.8.8.8` boleh dibiarkan seperti semula. ALL-AI tidak menjadikan AdGuard resolver host secara otomatis.
 * `--prepare unbound` dan instalasi terpandu memasang fragmen `/etc/unbound/unbound.conf.d/all-ai.conf` **sebelum** pemasangan paket baru. Pengaman systemd di `/etc/systemd/system/unbound.service.d/all-ai.conf` mewajibkan fragmen dan memeriksa hasil efektif `127.0.0.1:5335`. `RESOLVCONF=false` di `/etc/default/unbound` mencegah helper Jammy mengiklankan loopback port 53. Opsi kustom yang tidak sesuai atau helper lama yang aktif tanpa pengaman memerlukan tinjauan lokal. DNS melalui TLS memerlukan waktu sistem benar dan akses keluar TCP 853 ke Quad9.
 * Periksa alamat, protokol dan pemilik bila ada konflik. Alamat wildcard IPv6 dianggap berpotensi melayani IPv4. Jika `dns.bind_hosts` AdGuard lama memakai wildcard yang bentrok, instalasi terpandu menawarkan penggantian dengan IP LAN yang tervalidasi. Tinjau dampak pada IPv6, localhost, VPN dan antarmuka lain. Alamat eksplisit lain tetap dipertahankan. Menolak akan menunda tahap itu. Bila wizard menolak wildcard sebelum menyimpan YAML, pilih IP LAN di wizard dan lanjutkan. `--apply` manual tidak mengubah wildcard secara otomatis.
-* Siapkan DNS cadangan untuk host dan klien sebelum menyetujui penghentian sementara AdGuard atau migrasi Unbound. Bila pemeriksaan Unbound gagal, AdGuard ditunda. Bila pemeriksaan konfigurasi atau aktivasi gagal, perubahan file tahap tersebut dipulihkan selama hash masih sesuai. Layanan lama yang dihentikan oleh installer untuk migrasi dijalankan kembali. Jika berkas berubah di luar transaksi, tinjau salinan dan izin sebelum pemulihan manual. Wizard vendor, paket dan repositori tidak dihapus.
+* Siapkan DNS cadangan untuk host dan klien sebelum menjalankan installer karena migrasi bisa menghentikan AdGuard sebentar atau memuat ulang Unbound. Bila pemeriksaan Unbound gagal, AdGuard ditunda. Bila pemeriksaan konfigurasi atau aktivasi gagal, perubahan file tahap tersebut dipulihkan selama hash masih sesuai. Layanan lama yang dihentikan oleh installer untuk migrasi dijalankan kembali. Jika berkas berubah di luar transaksi, tinjau salinan dan izin sebelum pemulihan manual. Wizard vendor, paket dan repositori tidak dihapus.
 * Simpan ID transaksi yang tercetak. Saat pemasangan paket baru, pengaman systemd dan `RESOLVCONF=false` berada di transaksi tersendiri dan sengaja tetap ada bila pemasangan terputus agar reboot tidak membuka port 53. Untuk membatalkan konfigurasi secara manual, pastikan resolver alternatif bekerja, hentikan layanan terkait saat pemeliharaan dan gunakan `sudo bash ALL-AI --rollback tx-ID` untuk transaksi konfigurasi yang tepat, mulai dari yang terbaru. Jangan lepaskan transaksi pengaman selama paket masih dapat mulai dengan konfigurasi default. Periksa layanan dan uji DNS lagi. Untuk mencoba kembali, cukup ulangi `--install adguard` dengan IP LAN yang benar.
 
 ### Jalur manual
@@ -254,7 +288,7 @@ sudo bash ALL-AI --dry-run refresh
 sudo bash ALL-AI --install refresh
 ```
 
-Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi kustom, memperbarui template lama yang hash-nya masih cocok, memvalidasi unit kemudian meminta persetujuan sebelum migrasi atau aktivasi. Memilih Telegram juga menyertakan tahap ini. Gunakan `sudo bash ALL-AI --prepare refresh` bila hanya ingin menyiapkan file dan unit tanpa mengaktifkan timer baru. Jika logrotate belum tersedia, rotasi dilewati. Tidak ada cron baru.
+Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi kustom, memperbarui template lama yang hash-nya masih cocok, memvalidasi unit dan mengaktifkan timer otomatis bila jadwal aman. Migrasi jadwal lama tetap memerlukan persetujuan di wizard awal. Memilih Telegram juga menyertakan tahap ini. Gunakan `sudo bash ALL-AI --prepare refresh` bila hanya ingin menyiapkan file dan unit tanpa mengaktifkan timer baru. Jika logrotate belum tersedia, rotasi dilewati. Tidak ada cron baru.
 
 ### Jadwal dan perintah manual
 
@@ -318,7 +352,7 @@ Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pe
 | 3 Cloudflare Tunnel | Gunakan token untuk tunnel yang dikelola dari dashboard. Simpan sebelum `--apply cloudflared`. File tunnel dibaca ai-cloudflared melalui LoadCredential dan --token-file. Setelah apply, jalankan `sudo systemctl enable --now ai-cloudflared`. Unit cloudflared lama memblokir setup kedua, gunakan pengelolaan resmi untuk tunnel lama. |
 | 4 Akun dan jaringan | Sebelum apply, tinjau IP/prefix dan gateway terdeteksi. Simpan nama akun Linux biasa yang sudah ada untuk Samba/downloader dan IP bind aplikasi web, NES serta opsi JetDirect. File profile.json. Pilihan --user dan --bind manual lebih diutamakan. Default profil hanya untuk konfigurasi baru. Tidak mengubah akun Linux, alamat interface, DHCP, unit yang sudah ditulis atau rute. |
 | 5 Samba | Setelah paket Samba dipasang, pilih akun Linux biasa. Setelah konfirmasi, smbpasswd -a meminta password langsung, membuat atau mengubah akun Samba saja. Tidak ada salinan password di ALL-AI. |
-| 6 AdGuard Home | Akun pertama melalui wizard resmi. Untuk ganti sandi akun lama, siapkan DNS alternatif dan hentikan AdGuardHome saat pemeliharaan. Pilih nama akun dan masukkan 12–72 byte. Perlu python3-bcrypt dan python3-yaml dari `--prepare adguard`. Hanya hash bcrypt akun tersebut yang diganti di YAML milik root berizin privat. Nyalakan kembali setelah selesai, termasuk bila batal, lalu cek login dan DNS. |
+| 6 AdGuard Home | Akun pertama melalui wizard awal `--install adguard` atau wizard vendor pada jalur manual. Untuk ganti sandi akun lama, siapkan DNS alternatif dan hentikan AdGuardHome saat pemeliharaan. Pilih nama akun dan masukkan 12–72 byte. Perlu python3-bcrypt dan python3-yaml dari `--prepare adguard`. Hanya hash bcrypt akun tersebut yang diganti di YAML milik root berizin privat. Nyalakan kembali setelah selesai, termasuk bila batal, lalu cek login dan DNS. |
 | 7 Tailscale | Memanggil tailscale login setelah persetujuan. Ikuti autentikasi vendor di browser. Pastikan jalur konsol cadangan tersedia dan cek kembali SSH serta rute. |
 | 8 Shinobi dan database | Panduan menuju installer dan panel resmi. Akun tetap dikelola di Shinobi dan oleh administrator database. Wizard tidak mengubah installer atau menyimpan sandi database. |
 

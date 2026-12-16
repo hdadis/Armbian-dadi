@@ -28,6 +28,7 @@ import capacity
 import cctv
 import localdns
 import apt_policy
+import drives
 
 sys.path.pop(0)
 
@@ -37,7 +38,7 @@ AGH = Path("/opt/AdGuardHome/AdGuardHome.yaml")
 SYSTEM = "/etc/systemd/system/"
 PACKAGES = {
     "base": "curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg",
-    "drive": "util-linux ntfs-3g",
+    "drive": "util-linux ntfs-3g udev kmod",
     "unbound": "unbound dnsutils ca-certificates",
     "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils",
     "samba": "samba smbclient",
@@ -365,7 +366,7 @@ def drive(plan, uuid, user=None):
     dev = devices[0]
     need("usb" in capture("lsblk", "-sno", "TRAN", dev).split(), "Hanya USB")
     fs = capture("blkid", "-o", "value", "-s", "TYPE", dev)
-    need(fs in ["ext4", "ntfs", "exfat", "xfs", "btrfs"], "Filesystem belum didukung")
+    need(fs in drives.LOCAL, "Filesystem belum didukung")
     need(
         EXT.resolve() == EXT and (not EXT.exists() or EXT.is_dir()),
         "Siapkan /mnt/External",
@@ -380,10 +381,10 @@ def drive(plan, uuid, user=None):
         ),
         "Mount berbeda atau berisi data",
     )
-    extra = ""
-    if user and fs in {"ntfs", "exfat"}:
-        u = pwd.getpwnam(account(user))
-        extra = f",uid={u.pw_uid},gid={u.pw_gid},dmask=0022,fmask=0133"
+    if fs == "vfat":
+        need(capture("lsblk", "-ndo", "FSVER", dev).upper() == "FAT32", "Hanya FAT32")
+    driver, opts = drives.options(fs, pwd.getpwnam(account(user)) if user else None)
+    extra = opts.removeprefix("noatime,nodev,nosuid")
     aliases = {dev}
     for row in entries(Path("/etc/fstab").read_text()):
         src = row[0].replace('"', "").replace("'", "")
@@ -400,7 +401,7 @@ def drive(plan, uuid, user=None):
         fstab(
             Path("/etc/fstab").read_text(),
             uuid,
-            "ntfs-3g" if fs == "ntfs" else fs,
+            driver,
             aliases,
             extra,
         ),
@@ -555,9 +556,7 @@ def site(plan, name, addr, port, root, busy, extra=""):
         re.fullmatch("/[a-zA-Z0-9_./-]+", root) and Path(root).resolve() == Path(root),
         "Webroot tidak aman",
     )
-    plan.add(
-        path,
-        f"""server {{
+    body = f"""server {{
     listen {addr}:{port};
     server_name _;
     root {root};
@@ -571,8 +570,12 @@ def site(plan, name, addr, port, root, busy, extra=""):
     location ~* \\.(css|js|png|jpg|webp|woff2)$ {{ expires 1d; }}
     location / {{ try_files $uri $uri/ =404; }}
 }}
-""",
-    )
+"""
+    previous = body.replace(f"listen {addr}:{port};", f"listen 127.0.0.1:{port};", 1)
+    if addr != "127.0.0.1" and current(Path(path)) == previous.encode():
+        plan.managed(path, body, prior=(digest(previous.encode()),))
+    else:
+        plan.add(path, body)
     plan.checks.append(["nginx", "-t"])
 
 
@@ -605,11 +608,16 @@ WantedBy=multi-user.target
 
 def account(name):
     need(
-        name
-        and re.fullmatch("[a-z_][a-z0-9_-]*", name)
-        and pwd.getpwnam(name).pw_uid >= 1000,
-        "Pilih akun biasa dengan --user",
+        isinstance(name, str) and re.fullmatch("[a-z_][a-z0-9_-]{0,31}", name),
+        "Pilih akun Linux biasa dengan --user",
     )
+    try:
+        user = pwd.getpwnam(name)
+    except KeyError:
+        raise ValueError(
+            f"Akun Linux {name} belum tersedia. Jalankan wizard --install."
+        ) from None
+    need(1000 <= user.pw_uid < 65534, "Pilih akun Linux biasa")
     return name
 
 
@@ -948,6 +956,8 @@ LoadCredential=owner:/etc/all-ai/owner""",
             (
                 digest(template),
                 digest(capacity.SMALL.downloader(template)),
+                "57cf3e31e4a8fb660a79f9fdce61700c9bb07e00a28efb5e2a9c30eb042380b8",
+                "fffd482800f9e8e46b603afee90a479c19ec98cd2d3a263c7bdf19de68a95147",
                 "b3f5f321ec73936149d8ab947aaab9dcfaf246849cc886d1b7449ba591532735",
                 "1a71a984c655c52b5dbec3a1113a124fa832d16a13f02c78dd3be0c3217e9231",
             ),
@@ -969,6 +979,11 @@ LoadCredential=owner:/etc/all-ai/owner""",
             SYSTEM + "ai-aria2.service.d/50-all-ai.conf",
             "[Unit]\nRequiresMountsFor=/mnt/External/Downloads/IDM\n[Service]\nStateDirectory=ai-aria2\nStateDirectoryMode=0700\n",
         )
+        if not getattr(args, "sshfs", None):
+            plan.add(
+                SYSTEM + "ai-aria2.service.d/60-all-ai-drive.conf",
+                "[Unit]\nAfter=ai-drives@boot.service\nConditionPathIsMountPoint=/mnt/External\nPartOf=mnt-External.mount\n",
+            )
         unit(
             plan,
             "ai-aria2",
@@ -1037,12 +1052,23 @@ def preflight(names, sshfs):
     apt(names, False, listeners(), sshfs, budget_only=True)
 
 
-def apt(names, apply, busy, sshfs=False, budget_only=False):
+def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
     need(
         not apply or not {"shinobi", "tailscale"} <= names,
         "Pisahkan persiapan Tailscale. Gunakan --install shinobi tailscale untuk urutan terpandu.",
     )
     wanted = packages(names)
+    if (
+        "drive" in names
+        and not drives.kernel_driver("exfat")
+        and not shutil.which("mount.exfat-fuse")
+    ):
+        if (
+            "Candidate:"
+            in (policy := capture("apt-cache", "policy", "exfat-fuse", optional=True))
+            and "Candidate: (none)" not in policy
+        ):
+            wanted.append("exfat-fuse")
     if sshfs:
         wanted.extend(["sshfs", "openssh-client"])
     if "moc" in names:
@@ -1103,7 +1129,7 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
     metadata = {} if apt_policy.updates(changes) else None
     budget = capacity.packages(report, capture, names, apply or budget_only, metadata)
     apt_policy.justify(changes, missing, metadata)
-    apt_policy.approve(changes, apply, credentials.yes)
+    apt_policy.approve(changes, apply and not automatic, credentials.yes)
     if apply:
         need(changes, "Rencana APT kosong")
 
@@ -1137,11 +1163,11 @@ def apt(names, apply, busy, sshfs=False, budget_only=False):
             install()
 
 
-def shinobi(apply):
+def shinobi(apply, approved=None):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
         print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
         if apply:
-            cctv.setup(sys.modules[__name__], cctv.storage()[0])
+            cctv.setup(sys.modules[__name__], cctv.storage()[0], approved)
         return
     need(not os.path.lexists("/home/Shinobi"), "Periksa instalasi Shinobi lama")
     if not apply:
@@ -1183,7 +1209,7 @@ def shinobi(apply):
             Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
             "Verifikasi Shinobi manual",
         )
-    cctv.setup(sys.modules[__name__], uuid)
+    cctv.setup(sys.modules[__name__], uuid, approved)
 
 
 VENDORS = {
@@ -1345,7 +1371,10 @@ def refresh_files(plan):
     plan.managed(
         "/usr/local/share/all-ai/telemetry.py",
         (HERE / "telemetry.py").read_bytes(),
-        prior=("320d3baa93686bdaa8aa70e0c43c14cf6e94707ffd9835e766ebd58d4db5ed69",),
+        prior=(
+            "1b55dcbe209dbf49f1180b6919eee0f2e5dcc66c54cedefb35745c87465b5d54",
+            "320d3baa93686bdaa8aa70e0c43c14cf6e94707ffd9835e766ebd58d4db5ed69",
+        ),
     )
     plan.add(
         "/usr/local/share/all-ai/refresh.logrotate",
@@ -1414,7 +1443,7 @@ def main():
     cli.add_argument(
         "--install",
         action="store_true",
-        help="Instalasi terpandu, semua modul atau pilihan",
+        help="Instalasi otomatis sesudah wizard awal, semua modul atau pilihan",
     )
     cli.add_argument("--bind")
     cli.add_argument(
@@ -1424,6 +1453,11 @@ def main():
     )
     cli.add_argument("--webroot", default="/var/www/website")
     cli.add_argument("--jetdirect", action="store_true")
+    cli.add_argument(
+        "--lpadmin",
+        action="store_true",
+        help="Izinkan hak pengelola printer untuk --user saat --install printer",
+    )
     cli.add_argument(
         "--sshfs",
         metavar="USER@HOST:/DIR",
@@ -1438,6 +1472,7 @@ def main():
         help="Tambahkan pengecualian domain asli ke AdGuard",
     )
     args = cli.parse_args()
+    need(not args.lpadmin or args.install, "Gunakan --install printer untuk --lpadmin")
     need(
         not args.sshfs or args.install,
         "Gunakan --install downloader --sshfs USER@HOST:/DIR",

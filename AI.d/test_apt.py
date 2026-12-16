@@ -169,6 +169,18 @@ class Execution(unittest.TestCase):
             self.assertIn(f"{name}  {old} → {new}", self.output.getvalue())
         self.assertIn("anggaran 1048 MiB", self.output.getvalue())
 
+    def test_automatic_validates_without_repeating_consent(self):
+        with redirect_stdout(self.output):
+            self.report += "\nRemv old-package [1]\n"
+            with self.assertRaises(ValueError):
+                app.apt({"printer"}, True, set(), automatic=True)
+            self.assertFalse(self.runs)
+            self.report = PLAN
+            app.apt({"printer"}, True, set(), automatic=True)
+        self.assertEqual(len(self.runs), 1)
+        self.prompt.assert_not_called()
+        self.assertIn("→", self.output.getvalue())
+
     def test_user_must_approve(self):
         self.prompt.return_value = False
         with self.assertRaisesRegex(ValueError, "tidak disetujui"):

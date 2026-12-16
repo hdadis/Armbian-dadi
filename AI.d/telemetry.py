@@ -189,7 +189,18 @@ def zram_log():
 
 def external_disk(volume):
     fs, src, dev = volume
-    if fs not in {"ext4", "btrfs", "xfs", "exfat", "ntfs", "ntfs3", "fuseblk", "vfat"}:
+    if fs not in {
+        "ext2",
+        "ext3",
+        "ext4",
+        "btrfs",
+        "xfs",
+        "exfat",
+        "ntfs",
+        "ntfs3",
+        "fuseblk",
+        "vfat",
+    }:
         return
     if src.startswith("/dev/disk/"):
         src = os.path.realpath(src)

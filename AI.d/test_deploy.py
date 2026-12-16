@@ -61,6 +61,13 @@ class Guided(unittest.TestCase):
         fake.VENDORS = {}
         fake.packages = app.packages
         fake.credentials.profile.return_value = {}
+        fake.drives.active.return_value = (
+            argparse.Namespace(uuid="ABCD", fs="ext4"),
+            "ext4",
+        )
+        fake.credentials.collect.side_effect = lambda app, args, names: setattr(
+            args, "cameras", True
+        )
         fake.need = app.need
         with patch.object(
             d.os, "uname", return_value=argparse.Namespace(machine="aarch64")
@@ -236,6 +243,13 @@ class Guided(unittest.TestCase):
         fake.VENDORS = app.VENDORS
         fake.packages = app.packages
         fake.credentials.profile.return_value = {}
+        fake.drives.active.return_value = (
+            argparse.Namespace(uuid="ABCD", fs="ext4"),
+            "ext4",
+        )
+        fake.credentials.collect.side_effect = lambda app, args, names: setattr(
+            args, "cameras", True
+        )
         fake.need = app.need
         with patch.object(
             d.os, "uname", return_value=argparse.Namespace(machine="aarch64")
@@ -289,6 +303,13 @@ class ShinobiOrder(unittest.TestCase):
         fake.VENDORS = app.VENDORS
         fake.packages = app.packages
         fake.credentials.profile.return_value = {}
+        fake.drives.active.return_value = (
+            argparse.Namespace(uuid="ABCD", fs="ext4"),
+            "ext4",
+        )
+        fake.credentials.collect.side_effect = lambda app, args, names: setattr(
+            args, "cameras", True
+        )
         fake.need = app.need
         fake.credentials.yes = app.credentials.yes
 
@@ -352,7 +373,7 @@ class ShinobiOrder(unittest.TestCase):
         for outcome in ("failed", "pending", "apt"):
             with self.subTest(outcome=outcome):
                 events = self.guided(outcome)
-                self.assertEqual(events.count("consent"), 1)
+                self.assertNotIn("consent", events)
                 self.assertNotIn("apt:tailscale", events)
                 self.assertNotIn("stage:tailscale", events)
                 self.assertEqual(
@@ -360,7 +381,7 @@ class ShinobiOrder(unittest.TestCase):
                     ["apt:refresh", "stage:refresh", "apt:telegram", "stage:telegram"],
                 )
 
-    def test_specific_consent_before_apt_does_not_clear_failure(self):
+    def test_no_bypass_when_previous_answer_was_yes(self):
         for outcome in ("failed", "pending"):
             with self.subTest(outcome=outcome):
                 events = self.guided(outcome, "y", ["tailscale", "shinobi"])
@@ -369,9 +390,6 @@ class ShinobiOrder(unittest.TestCase):
                     [
                         "apt:shinobi",
                         "stage:shinobi",
-                        "consent",
-                        "apt:tailscale",
-                        "stage:tailscale",
                     ],
                 )
 
