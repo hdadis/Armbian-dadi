@@ -1,0 +1,8 @@
+[Unit]
+Description=Permintaan pemeliharaan dari bot tunggal ALL-AI
+PartOf=ai-monitor.service
+After=ai-monitor.service
+
+[Path]
+PathExists=/run/ai-monitor/request
+Unit=ai-actions.service

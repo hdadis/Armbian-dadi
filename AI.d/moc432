@@ -9,5 +9,8 @@ fi
 export ALSA_CONFIG_PATH=/usr/local/share/all-ai/alsa.conf
 export PULSE_SINK="$sink"
 umask 077
-mkdir -p "$HOME/.moc432"
-exec mocp -M "$HOME/.moc432" -O SoundDriver=ALSA -O ALSADevice=ai432 "$@"
+# Share the user's normal MOC directory and playlist. Keep old ALL-AI state if present.
+dir="$HOME/.moc"
+if [[ ! -d "$dir" && -d "$HOME/.moc432" ]]; then dir="$HOME/.moc432"; fi
+mkdir -p "$dir"
+exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 "$@"

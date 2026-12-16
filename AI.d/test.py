@@ -89,7 +89,19 @@ class Test(unittest.TestCase):
                 {"moc", "telegram", "cloudflared", "tailscale", "printer", "speedtest"},
                 set(),
             )
-            self.assertEqual(len(plan.files), 5)
+            for expected in [
+                "monitor.py",
+                "denah.py",
+                "actions.py",
+                "refresh.py",
+                "ai-monitor.service",
+                "ai-actions.path",
+                "ai-actions.service",
+                "moc432",
+                "alsa.conf",
+                "60-all-ai.conf",
+            ]:
+                self.assertIn(expected, {p.name for p in plan.files})
             self.assertIn(
                 b"DynamicUser=yes", plan.files[Path(i.SYSTEM + "ai-monitor.service")][1]
             )

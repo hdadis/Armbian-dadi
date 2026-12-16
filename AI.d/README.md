@@ -4,7 +4,67 @@ Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap 
 
 Untuk mengisi atau mengubah akun, jalankan **`sudo bash ALL-AI --credentials`**. Lihat [Pusat kredensial](#pusat-kredensial).
 
-## Urutan kerja
+## Instalasi utama
+
+Gunakan checkout lengkap dan tepercaya. Jalankan dari konsol lokal pada salinan Armbian 24 ARM64 dengan systemd. Tidak perlu menjalankan `ALL`, `Telegram`, `REFRESH`, atau installer lama. `ALL-AI` membaca HTML game dari file NES dan bagian renderer Python dari Denah yang hash-nya sudah ditetapkan. Blok shell dari kedua file itu tidak dieksekusi.
+
+```bash
+git clone --branch ai/armbian-optimization --single-branch https://github.com/hdadis/Armbian-dadi.git
+cd Armbian-dadi
+bash ALL-AI --audit
+sudo bash ALL-AI --install --dry-run
+sudo bash ALL-AI --install
+```
+
+Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan perintah terakhir. Profil lengkap mengunduh paket dan dapat mengaktifkan layanan. Siapkan ruang root, jaringan terlindungi, media eksternal, akun Linux biasa, akses DNS cadangan dan kredensial vendor. Armbian berbasis Debian Bookworm adalah target simulasi. Jangan menganggap hasil simulasi sebagai bukti stabilitas perangkat.
+
+* Di luar target, `--install --dry-run` menampilkan urutan dan dependensi dasar saja. Di target, perintah itu juga membaca inventaris dan menyimulasikan APT sejauh indeks tersedia. Gunakan dry-run per modul untuk memeriksa rencana file setelah prasyarat siap.
+* Tanpa nama modul, pemasangan mencakup seluruh profil. Untuk sebagian saja, misalnya `sudo bash ALL-AI --install telegram`. Ini juga menyiapkan REFRESH. AdGuard menarik Unbound dan downloader menarik AriaNg. Aplikasi web berbagi satu Nginx. Jangan menjalankan dua installer sekaligus.
+* Ikuti prompt UUID, akun, alamat LAN, integrasi aplikasi dan kredensial. Enter menolak konfirmasi opsional. Kredensial yang valid secara format tetap dipakai. Wizard terpisah tersedia lewat `sudo bash ALL-AI --credentials`. Installer tidak mengimpor token yang pernah disimpan di kode lama.
+* Urutan hasil mencantumkan modul selesai, ditunda, atau gagal. Modul yang independen dapat berlanjut. Jika ada tahap yang ditunda atau gagal, perintah keluar dengan status gagal. Perbaiki prasyarat lalu ulangi tahap itu dengan `--install NAMA`. Selesai berarti langkah installer selesai, bukan verifikasi perangkat atau login klien.
+* Ketika berkas konfigurasi sudah identik, penulisan dilewati. Layanan yang sedang aktif hanya dimuat ulang bila diperlukan. Aktivasi mengubah status systemd. Simpan ID transaksi dan status layanan lama. Rollback berkas berlaku per tahap, bukan transaksi atomik untuk semua paket dan layanan.
+
+### Pilihan per komponen
+
+| Komponen | Perilaku instalasi terpandu |
+|---|---|
+| Drive | Mount yang sudah aktif dipertahankan bila UUID tidak dipilih. Untuk disk baru, tentukan UUID USB. Hanya /mnt/External yang dipasang. NTFS dan exFAT baru memakai UID/GID pengguna bila diberikan. |
+| Unbound dan AdGuard | Unbound lokal diuji sebelum integrasi. AdGuard Home ARM64 v1.0.2 diambil dari rilis resmi dengan SHA-256 tetap. Selesaikan wizard vendor untuk akun pertama, interface dan DHCP. Jangan mengaktifkan server DHCP kedua. Entri DHCP lama dipertahankan. Filter dan daftar pengecualian lama merupakan dua pilihan terpisah. Tinjau AI.d/allowlist.txt sebelum mengaktifkan `--exceptions`. |
+| Samba | Gunakan akun yang sudah ada. Bila root media tidak dapat ditulis pengguna, installer mencoba membuat folder baru Bersama. Tidak mengubah permission pohon data lama. |
+| MOCP | Jika PulseAudio tersedia, pertahankan. Bila tidak ada penyedia Pulse, sertakan PipeWire-Pulse dan WirePlumber. Buka sesi pengguna baru, pilih sink tanpa filter pitch, hentikan pemutar lama saat aman dan jalankan `mocp` atau `moc432`. Wrapper lokal hanya dibuat jika nama kosong. `/usr/bin/mocp` tetap tersedia. |
+| Printer | CUPS dan Avahi diaktifkan. Hak lpadmin serta JetDirect memerlukan pilihan. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
+| Nginx dan NES | Situs pertama mendapat halaman awal bila /var/www/website belum ada. Jika memakai webroot lama, periksa akses www-data. Untuk NES sediakan ROM dan BIOS sendiri. Daftar 58 permainan tidak menyertakan file game. |
+| Telegram dan REFRESH | Satu proses polling dan satu sumber logika pemeliharaan. Lihat menu dan prosedur migrasi di bawah. Timer tetap opt-in. |
+| Cloudflared | Gunakan satu konektor. Instalasi manual atau tunnel vendor yang telah ada tidak digandakan. |
+| Downloader | Aria2 RPC lokal menyimpan sesi privat di /var/lib/ai-aria2. AriaNg AllInOne 1.3.15 memakai hash rilis tetap. Perintah yt, ytmp3, ytm4a dan ytlog dipasang jika nama tersedia. Log tugas latar belakang ada di disk tujuan. |
+| Speedtest | Gunakan paket vendor, lalu pilih sendiri apakah ingin menjalankan pengukuran dan membaca lisensi. |
+| Tailscale | Node baru dapat mengaktifkan SSH dan mengiklankan subnet lokal dengan konfirmasi forwarding. Node yang sudah online dipertahankan. Setujui rute dan kebijakan akses di konsol admin. |
+| Shinobi | Tetap terakhir dan interaktif dengan launcher resmi tanpa perubahan. Hindari mode touchless. Aktivasi pada mesin yang sudah mempunyai DB atau konflik port dibatasi. |
+
+Bila IDM berada di server lain, contoh `sudo bash ALL-AI --install downloader --user USER --sshfs pengguna@server:/data/IDM`. Gunakan akun server non-root dengan autentikasi SSH noninteraktif yang sudah disiapkan administrator dan host key yang sudah diverifikasi. Jangan kirim password di argumen. Tujuan harus kosong dan tidak memiliki entri mount lain. Tidak ada key yang dibuat atau disalin otomatis. SSHFS ini khusus IDM. Samba dan NES masih memerlukan media di /mnt/External.
+
+### Satu bot dan menu Telegram
+
+Gunakan token dari BotFather milik bot yang ingin dipertahankan. Rotasi jika token pernah masuk repository. `--install telegram` menyiapkan REFRESH, meminta token dan ID yang belum ada, lalu menawarkan migrasi jika armbianbot lama terdeteksi. Jika disetujui, armbianbot dihentikan dan dinonaktifkan. File lama tetap ada. ai-monitor.service menangani satu sesi polling. ai-actions.path memicu tugas sekali jalan saat dibutuhkan, tanpa bot atau token kedua.
+
+| Perintah | Fungsi |
+|---|---|
+| /start, /help, /status, /armbianstatus | Menu, uptime, suhu jika tersedia, load, RAM dan disk |
+| /ipaddress | Alamat lokal dan informasi IP publik lewat ipwho.is hanya ketika diminta |
+| /devices, /devicesconnected | Catatan lease DHCP lokal yang tersedia. Tidak memindai LAN atau memastikan kehadiran perangkat. |
+| /services | Status layanan yang dikenal |
+| /run | Pilihan bernama, misalnya /run status, /run uptime, /run df -h, /run free -h, /run refreshcheck dan /run sudo denah -6.2,106.8 4. Tidak ada shell bebas. |
+| /denah | Koordinat desimal atau DMS dan radius hingga 20 km. Mengirim pratinjau bila berhasil, PNG dan TXT. Koordinat diteruskan ke penyedia peta. OSM default, Gemini opsional lewat menu kredensial 9. Hasil sementara dibersihkan, tidak diunggah via SCP. |
+| /refreshcheck, /refreshstatus | Simulasi dan laporan siklus otomatis terakhir |
+| /refresh, /clean, /cleancache | Pemeliharaan manual tanpa menunggu jadwal timer. Pagar perlindungan cache dan jadwal lama tetap berlaku. /clean all ditolak. |
+| /restartservices | Hanya smbd dan cups yang aktif. Pastikan tidak ada transfer atau pekerjaan cetak sebelum mengonfirmasi. |
+
+Pemeliharaan dan restart memerlukan `/konfirmasi KODE` sekali pakai dalam 60 detik dari chat privat pemilik. Gunakan /batal untuk membatalkan. Notifikasi REFRESH dan perubahan lease mengikuti `telegram=yes` serta siklus otomatis. Tidak semua versi AdGuard menyimpan lease dengan format yang didukung.
+
+Bila migrasi perlu dibatalkan, hentikan ai-monitor dan ai-actions.path sebelum mengembalikan konfigurasi. Aktifkan lagi armbianbot hanya bila sebelumnya aktif dan token lamanya masih sah. Jangan menjalankan dua proses polling bersamaan. Rahasia aplikasi tidak diubah oleh rollback file installer kecuali Anda juga memulihkan transaksi wizard yang bersangkutan.
+
+
+## Mode lanjutan per modul
 
 1. Buat image sistem dan backup database, YAML, kredensial, daftar paket, unit dan status jaringan. Sediakan akses konsol lokal. Hindari memasang semua paket sekaligus di eMMC kecil.
 2. Periksa `bash ALL-AI --audit` dan `bash ALL-AI --help`. Audit membaca inventaris lokal, termasuk UUID. Jangan publikasikan output mentah. Butuh Bash, Python sistem 3.10+, util-linux, iproute2, dpkg, apt dan systemd. Untuk membaca YAML AdGuard dibutuhkan python3-yaml. Bila perlu pasang dependensi dasar dengan `sudo apt-get update` lalu `sudo bash ALL-AI --prepare base`.
@@ -28,7 +88,7 @@ Gunakan argumen di kolom pertama setelah `--dry-run` dan `--apply`. Untuk `--pre
 |---|---|
 | `drive --uuid UUID_USB` | Gunakan UUID dari lsblk. Siapkan /mnt/External kosong atau sudah terpasang pada USB yang sama. Periksa fstab lalu jalankan `sudo mount /mnt/External` hanya jika belum terpasang. Periksa `findmnt -M /mnt/External`. Tidak memformat atau memperbaiki filesystem. |
 | `samba --user USER` | Mount lebih dahulu. Share External-AI memakai akun biasa yang sudah punya hak filesystem dan Samba. Periksa `testparm -s`, lalu `sudo smbcontrol all reload-config` untuk Samba aktif. Uji akses akun dan penolakan tamu. Izin NTFS harus diatur di opsi mount pemilik. |
-| `moc` | Jalankan `moc432` dari sesi pengguna dengan server PulseAudio **atau** PipeWire-Pulse yang sudah bekerja. Pilih sink biasa tanpa filter pitch. Direktori ~/.moc432 terpisah. Buka playlist lama dari sana. `moc432 -x` menghentikan server terpisah. `mocp` asli tetap sama. |
+| `moc` | Jalankan `moc432` dari sesi pengguna dengan server PulseAudio **atau** PipeWire-Pulse yang sudah bekerja. Pilih sink biasa tanpa filter pitch. Memakai direktori ~/.moc atau ~/.moc432 lama bila hanya itu yang tersedia. Tidak mengonversi musik. |
 | `printer` | Periksa `lpstat -t`, `scanimage -L`, cetak dan scan. Driver Canon khusus yang sudah ada dipertahankan. Untuk instalasi baru dengan /dev/usb/lp0, gunakan `printer --jetdirect --bind IP_LAN` lalu `sudo systemctl enable --now p910nd` jika tidak ada JetDirect lain. Pastikan CUPS tidak menguasai perangkat yang sama. Batasi TCP 9100 ke LAN tepercaya karena tanpa autentikasi. |
 | `nginx --webroot /home/USER/website` | Siapkan folder website berisi konten publik statis saja. Beri www-data hak baca dan traversal minimum. Port 8282. |
 | `nes` | ROM dan BIOS milik pengguna di /mnt/External/Dokumen/Software/GAMES/STB. Port 8085. Loader dan core EmulatorJS masih membutuhkan akses CDN. |
@@ -94,7 +154,7 @@ Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pe
 
 | Menu | Kapan dan bagaimana menggunakannya |
 |---|---|
-| 1 Telegram | Sebelum aktivasi ai-monitor, masukkan token dari BotFather dan ID pengguna pemilik positif. Gunakan bot baru terpisah dari armbianbot. Untuk hanya mengganti ID, tekan Enter pada token. File token dan owner. |
+| 1 Telegram | Sebelum aktivasi ai-monitor, masukkan token dari BotFather dan ID pengguna pemilik positif. Gunakan satu token untuk satu proses polling. Untuk hanya mengganti ID, tekan Enter pada token. File token dan owner. |
 | 2 Aria2 RPC | Sebelum aktivasi ai-aria2. Pilih y untuk nilai acak 256 bit. Bila memakai AriaNg, lebih praktis memilih Enter dan memasukkan rahasia dari pengelola sandi sendiri, 32–256 huruf, angka, tanda minus atau garis bawah. Gunakan nilai sama pada klien. Nilai acak tidak ditampilkan kembali. File aria.conf. |
 | 3 Cloudflare Tunnel | Gunakan token untuk tunnel yang dikelola dari dashboard. Simpan sebelum `--apply cloudflared`. File tunnel dibaca ai-cloudflared melalui LoadCredential dan --token-file. Setelah apply, jalankan `sudo systemctl enable --now ai-cloudflared`. Unit cloudflared lama memblokir setup kedua, gunakan pengelolaan resmi untuk tunnel lama. |
 | 4 Akun dan jaringan | Sebelum apply, tinjau IP/prefix dan gateway terdeteksi. Simpan nama akun Linux biasa yang sudah ada untuk Samba/downloader dan IP bind aplikasi web, NES serta opsi JetDirect. File profile.json. Pilihan --user dan --bind manual lebih diutamakan. Default profil hanya untuk konfigurasi baru. Tidak mengubah akun Linux, alamat interface, DHCP, unit yang sudah ditulis atau rute. |
@@ -102,6 +162,7 @@ Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pe
 | 6 AdGuard Home | Akun pertama melalui wizard resmi. Untuk ganti sandi akun lama, siapkan DNS alternatif dan hentikan AdGuardHome saat pemeliharaan. Pilih nama akun dan masukkan 12–72 byte. Perlu python3-bcrypt dan python3-yaml dari `--prepare adguard`. Hanya hash bcrypt akun tersebut yang diganti di YAML milik root berizin privat. Nyalakan kembali setelah selesai, termasuk bila batal, lalu cek login dan DNS. |
 | 7 Tailscale | Memanggil tailscale login setelah persetujuan. Ikuti autentikasi vendor di browser. Pastikan jalur konsol cadangan tersedia dan cek kembali SSH serta rute. |
 | 8 Shinobi dan database | Panduan menuju installer dan panel resmi. Akun tetap dikelola di Shinobi dan oleh administrator database. Wizard tidak mengubah installer atau menyimpan sandi database. |
+| 9 Denah Gemini | Kunci opsional untuk pilihan --sumber gemini atau auto. OSM tidak memerlukan kunci ini. |
 
 Wizard membuat /etc/all-ai berizin 0700 dan file lokal root 0600. Nilai lokal disimpan sebagai teks yang hanya dapat dibaca root, bukan dienkripsi saat tersimpan. File symlink, file dengan beberapa hard link, format yang tidak dikenal atau izin longgar harus diperiksa pemilik terlebih dahulu. Jangan gunakan folder ini untuk file publik.
 
@@ -109,7 +170,7 @@ Jika unit terkait aktif, wizard menawarkan restart hanya pada unit tersebut. Tun
 
 ## Aktivasi bot dan downloader
 
-* Setelah `--apply telegram`, jalankan `sudo systemctl enable --now ai-monitor`. Uji /status melalui chat pribadi pemilik dan pastikan akun lain diabaikan. Pendamping hanya membaca load dan ruang root.
+* Setelah `--apply telegram`, jalankan `sudo systemctl enable --now ai-monitor`. Uji /status melalui chat pribadi pemilik dan pastikan akun lain diabaikan. Pastikan bot lama sudah berhenti. Untuk migrasi gunakan --install telegram.
 * Sebelum `--apply downloader`, pastikan /mnt/External/Downloads/IDM tersedia pada USB atau mount jaringan dan dapat ditulis oleh akun yang dipilih. Gunakan akun khusus tanpa sudo, jangan beri pengguna lain hak menulis di direktori tersebut.
 * Setelah apply, uji `ai-download check` sebagai USER lalu `sudo systemctl enable --now ai-aria2`. Pakai `ai-download file URL`, `ai-download video URL`, `ai-download mp3 URL` atau `ai-download m4a URL`. Untuk UI dari komputer lain, teruskan kedua port lewat SSH dan gunakan koneksi WebSocket RPC localhost di AriaNg dengan rahasia lokal. Lindungi profil browser. Ambang ruang diperiksa saat mulai, bukan kuota berkelanjutan. Pantau kapasitas disk eksternal dan versi yt-dlp.
 

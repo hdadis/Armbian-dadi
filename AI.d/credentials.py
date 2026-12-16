@@ -252,6 +252,13 @@ def edit(app, choice, dry):
         if not dry and yes("Jalankan tailscale login? Sesi aktif dapat berubah"):
             app.run("tailscale", "login")
         return
+    elif choice == "9":
+        field(app, plan, "gemini", "Kunci Gemini untuk Denah", r"[a-zA-Z0-9_-]{25,160}")
+        plan.add(
+            app.SYSTEM + "ai-monitor.service.d/denah.conf",
+            "[Service]\nLoadCredential=gemini:/etc/all-ai/gemini\n",
+        )
+        service = "ai-monitor"
     elif choice == "8":
         print(
             "Shinobi baru: sudo bash ALL-AI --apply shinobi setelah --prepare shinobi."
@@ -321,6 +328,7 @@ def wizard(app, dry):
                     "AdGuard Home",
                     "Tailscale",
                     "Shinobi dan database",
+                    "Denah Gemini (opsional)",
                 ],
                 1,
             ):
@@ -329,6 +337,7 @@ def wizard(app, dry):
                     2: ["aria.conf"],
                     3: ["tunnel"],
                     4: [PROFILE],
+                    9: ["gemini"],
                 }.get(k, [])
                 state = ""
                 if fields:

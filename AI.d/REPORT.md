@@ -11,9 +11,9 @@ Basis 3d1a37bd3a90d7518e0e8a7e648da30fbbb9fb9c. Lingkup tinjauan manual adalah r
 | MOCP Original, MOCP, 432 Hz dan 432 Hz - 1 | Paket server audio tumpang tindih. MPD dan konversi file terpisah tidak menerapkan filter ke keluaran MOCP. | moc432 memakai ALSA LADSPA stereo Rubber Band, sekitar −31,77 cent, tanpa konversi file. Diasumsikan sumber A440. DSP punya latensi dan biaya CPU. |
 | Printer | Dua listener 9100, beberapa restart dan killall, paket lintas distro. | CUPS/SANE dan driver distro, p910nd opsional terikat satu IP. Tidak mengubah akun, kebijakan CUPS remote atau driver OEM. |
 | Nginx-Lite, NES | Perubahan mode home dan rekursif, penggantian default dan penghapusan direktori roms. | Virtual host terpisah, cache aset satu hari, akses log lokal dimatikan, alias ROM tanpa modifikasi. Seluruh 58 opsi dan logika pemilihan core/BIOS diambil dari HTML asli. |
-| Telegram | Telegram eksternal berisi kredensial di kode, pembersihan, handler shell dan operasi istimewa. Unit lama berjalan sebagai root. | Rotasi kredensial di penerbit sangat disarankan. Pendamping baru hanya /start dan /status, pustaka standar, ID pengirim dan chat privat, systemd LoadCredential. Tidak menambal bot lama atau memindahkan fitur Denah, jaringan atau administrasi ke bot baru. Risiko lama tetap ada jika bot lama dijalankan. |
+| Telegram | Token di kode, bot lama menjalankan shell sebagai root. | Satu polling milik ai-monitor, menu pemilik, Denah, status, lease lokal, REFRESH dan restart terbatas dengan konfirmasi. Migrasi opsional. Tidak ada shell root bebas, pemindaian LAN atau penghapusan unduhan. |
 | Cloudflared, Speedtest, TailScale | Binary latest, skrip jaringan dan rute tetap. | Sumber APT signed-by per vendor dan pin hash kunci, paket ARM64, validasi versi, drop-in cloudflared. Tidak melakukan login atau mengubah forwarding dan rute yang sedang aktif. |
-| Downloader | Aria2 RPC semua interface, SSHFS dan alamat remote spesifik, unduhan latest. | RPC loopback dengan rahasia lokal, unit non-root, AriaNg AllInOne dengan hash. CLI memeriksa device, transport dan ruang sebelum Aria2 atau yt-dlp. Mount jaringan yang sudah tersedia didukung. Tidak membuat SSHFS otomatis. Guard hanya berlaku di jalur baru. Folder tujuan harus tepercaya, tanpa symlink yang mengarah ke eMMC. |
+| Downloader | Aria2 RPC semua interface, SSHFS dan alamat remote spesifik, unduhan latest. | RPC loopback dengan rahasia lokal, unit non-root, AriaNg AllInOne dengan hash. CLI memeriksa device, transport dan ruang sebelum Aria2 atau yt-dlp. Mount jaringan yang sudah tersedia didukung. SSHFS disediakan melalui opsi eksplisit dengan autentikasi yang sudah disiapkan. Guard hanya berlaku di jalur baru. Folder tujuan harus tepercaya, tanpa symlink yang mengarah ke eMMC. |
 | Shinobi, REFRESH | Installer bertahap, cleanup luas termasuk cache pengguna, cron dan restart DNS. | Installer resmi ALL saja dengan hash tahap pertama, pemeriksaan DB dan penanda instalasi. REFRESH memantau unit yang terdeteksi dan membatasi pembersihan pada autoclean bersyarat. Jadwal lama tetap harus ditinjau terpisah. |
 
 ### Pemeriksaan eksternal
@@ -34,7 +34,7 @@ Sampel diambil dari URL installer saat peninjauan. Tidak menyertakan isi skrip a
 | Sembilan skrip eksternal (Jetdirect, AdGuard, Tailscale, Ookla, bootstrap Shinobi, start, now dan dua jalur Ubuntu) | bash -n lulus, ShellCheck mode Bash 44 diagnostik. AST Python Telegram dan node --check untuk loader lulus. |
 | ALL-AI, moc432, download | bash -n dan ShellCheck lulus tanpa diagnostik. Audit CLI berjalan dan mendeteksi 8085 terpakai. Dry-run native ditolak sesuai penjagaan OS. |
 | AI.d/test.py | 15 tes lulus. Termasuk mock dry-run ARM64, konflik port, UUID, fallback dan split DNS, hak akses, daftar game, simulasi downloader, penolakan mutasi paket dan rollback dengan kegagalan yang disengaja. |
-| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 562 paket baru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Ubuntu belum diuji. |
+| APT -s terisolasi, status dpkg kosong, metadata Debian Bookworm arm64 dan tiga vendor | 683 paket baru pada profil PipeWire terbaru termasuk dependensi, 0 upgrade, 0 penghapusan. Tidak memasang paket ke host. Hasil Armbian dengan paket yang sudah ada dapat berbeda. Ubuntu belum diuji. |
 | AI.d/test_audio.py | aplay virtual 48 kHz, Rubber Band 3.1.2 stereo, keluaran file menggantikan Pulse. Nada 440 Hz dengan modulasi 120 BPM terukur 432 Hz dan 120 BPM kedua kanal. Uji bagian tengah enam detik, bukan latensi akhir. |
 | nginx -t dan unbound-checkconf | Lulus untuk vhost web dan NES dalam konfigurasi minimal dengan lokasi sementara serta fragmen resolver dengan direktori dan user uji. |
 | systemd, MOCP | Verifikasi systemd sistem terblokir /run/systemd read-only. Mode user tidak mendukung DynamicUser. Binary mocp menampilkan versi, sesi pemutaran belum berhasil karena plugin decoder tidak ditemukan pada lokasi ekstraksi lokal. |
@@ -47,6 +47,7 @@ shellcheck ALL-AI AI.d/moc432 AI.d/download
 /usr/bin/python3 -B AI.d/test.py
 /usr/bin/python3 -B AI.d/test_credentials.py
 /usr/bin/python3 -B AI.d/test_refresh.py
+/usr/bin/python3 -B AI.d/test_deploy.py
 /usr/bin/python3 -B AI.d/test_audio.py
 bash ALL-AI --audit
 ```
@@ -75,3 +76,11 @@ Belum ada autentikasi sungguhan, pemakaian token produksi atau pengujian pada pe
 systemd-analyze --user --man=no verify menerima ai-refresh.service dan ai-refresh.timer dalam lingkungan uji. Unit sistem belum dijalankan di perangkat. Belum diukur CPU, RAM, penulisan eMMC atau interval aktual. Uji ulang pada Armbian dengan cron lama, storage lepas, logrotate distro, APT aktif, reboot, layanan gagal dan penerimaan Telegram. Cek backend Tailscale tidak membuktikan akses dari klien. Status unit cloudflared dan PM2 tidak membuktikan koneksi tunnel atau keberhasilan rekaman.
 
 REFRESH tidak menelusuri ROM, direktori unduhan atau rekaman dan tidak menghapusnya. Deteksi mount downloader hanya berdasarkan titik mount, tanpa uji tulis. Tidak ada penghapusan log, vacuum journal, optimasi swap, pembersihan cache aplikasi, reset DNS, restart rutin atau kebijakan retensi baru untuk data pengguna.
+
+## Instalasi terpandu dan kesetaraan fungsi
+
+19 tes tambahan dalam test_deploy.py, sehingga total 56 tes Python di empat suite. Urutan seluruh tahap diuji dengan eksekusi modul dan systemd tiruan. Tes lain meliputi paket audio, migrasi bot gagal atau ditolak, rute yang sudah aktif, penolakan SSHFS tidak valid, konfirmasi sekali pakai, otorisasi, perintah lama, Denah dan penggunaan bersama mesin REFRESH. Verifikasi ai-actions.path dan ai-actions.service dengan systemd-analyze mode user berhasil. Belum ada eksekusi unit sistem di Armbian.
+
+Arsip resmi AdGuard Home ARM64 v1.0.2 dan AriaNg AllInOne 1.3.15 diunduh dan hash-nya dicocokkan dengan metadata rilis. Jalur penyusunan rencana membaca ELF ARM64 serta index.html dari arsip asli tanpa memasang binary ke host. Uji Denah merender PNG lokal dengan data sintetis kosong. Tidak ada permintaan peta atau pengiriman Telegram sungguhan. Simulasi APT terbaru mencakup profil PipeWire non-SSHFS dengan status paket awal kosong. Jumlah tersebut bukan kebutuhan tambahan pada STB yang sudah berisi aplikasi.
+
+Perbedaan yang disengaja dijelaskan di README. Bot tidak mengizinkan perintah shell bebas dan tidak menghapus semua unduhan. Perangkat dilihat dari catatan DHCP lokal yang didukung. Konfigurasi LAN, DHCP, login vendor, izin cetak, SSHFS, rute, kredensial dan penggunaan installer resmi memerlukan keputusan lokal. Tidak ada jaminan kesetaraan runtime sebelum uji hardware. Tidak ada pengukuran stabilitas 24/7 pada tahap pengembangan ini.
