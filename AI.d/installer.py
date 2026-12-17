@@ -46,7 +46,7 @@ PACKAGES = {
     "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
     "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
     "nginx": "nginx",
-    "telegram": "python3 ca-certificates hostname libnss-systemd",
+    "telegram": "python3 ca-certificates hostname libnss-systemd arp-scan",
     "cloudflared": "cloudflared",
     "nes": "nginx",
     "downloader": "aria2 ffmpeg curl ca-certificates",
@@ -1004,13 +1004,15 @@ def modules(plan, args, names, busy):
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
                 digest((HERE / "monitor-legacy.txt").read_bytes()),
+                digest((HERE / "monitor-format-v1.txt").read_bytes()),
             ),
         )
         plan.managed(
             monitor.parent / "actions.py",
             (HERE / "actions.py").read_bytes(),
             prior=("1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",
-                   digest((HERE / "actions-legacy.txt").read_bytes())),
+                   digest((HERE / "actions-legacy.txt").read_bytes()),
+                   digest((HERE / "actions-format-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
