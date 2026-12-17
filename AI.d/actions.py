@@ -83,11 +83,13 @@ def leases():
         except (OSError, ValueError):
             continue
     lines = [
-        f"Perangkat tercatat ({len(devices)}) · DHCP/ARP, status daring belum pasti"
+        "==== Connected Devices ====",
+        f"Perangkat tercatat ({len(devices)}) · DHCP/ARP, status daring belum pasti",
+        ""
     ]
     for ip in sorted(devices, key=lambda a: (a.version, int(a))):
         name, mac = devices[ip]
-        lines.append(f"{ip} · {name} · {mac}")
+        lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", ""))
     return "\n".join(lines)
 
 
