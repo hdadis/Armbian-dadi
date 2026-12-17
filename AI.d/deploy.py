@@ -891,10 +891,12 @@ def run_install(app, options, args, names, results):
     app.credentials.collect(app, args, names)
     app.capacity.check()
     selected = set(names) - args.blocked.keys()
-    apt_work = app.apt_update_if_needed(selected, bool(options.sshfs))
-    if set(names) & (
+    need_curl = bool(selected & (
         set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
-    ) and not shutil.which("curl"):
+    )) and not shutil.which("curl")
+    index_names = selected | ({"base"} if need_curl else set())
+    apt_work = app.apt_update_if_needed(index_names, bool(options.sshfs))
+    if need_curl:
         app.apt({"base"}, True, app.listeners(), automatic=True)
     for name in sorted(set(names) & set(app.VENDORS)):
         if name in args.blocked or app.installed(name):
