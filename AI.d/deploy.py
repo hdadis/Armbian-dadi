@@ -252,6 +252,8 @@ def adguard_hosts(app, args, raw):
 def stage_adguard(app, args, folder):
     app.need(app.dns_ready(), "Unbound belum siap")
     app.localdns.system_dns(app)
+    args.combined_filters = True
+    app.adguard_filters.install(app)
     binary = app.AGH.parent / "AdGuardHome"
     if not app.AGH.is_file():
         if not binary.exists():
@@ -292,7 +294,8 @@ def stage_adguard(app, args, folder):
             "dhcp": {"enabled": False},
         }
         body = app.dns_config(
-            yaml.safe_dump(initial, sort_keys=False), args.blocklists, args.exceptions
+            yaml.safe_dump(initial, sort_keys=False), args.blocklists, args.exceptions,
+            combined=True,
         )
         plan = app.Plan()
         plan.add(app.AGH, body, 0o600)
@@ -353,7 +356,8 @@ def stage_adguard(app, args, folder):
     if was_active:
         if (
             app.dns_config(
-                old, args.blocklists, args.exceptions, hosts, args.reduce_cache
+                old, args.blocklists, args.exceptions, hosts, args.reduce_cache,
+                combined=True,
             )
             == old
         ):
