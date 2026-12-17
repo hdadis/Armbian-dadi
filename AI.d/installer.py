@@ -1005,6 +1005,7 @@ def modules(plan, args, names, busy):
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
                 digest((HERE / "monitor-legacy.txt").read_bytes()),
                 digest((HERE / "monitor-format-v1.txt").read_bytes()),
+                digest((HERE / "monitor-confirm-v1.txt").read_bytes()),
             ),
         )
         plan.managed(
