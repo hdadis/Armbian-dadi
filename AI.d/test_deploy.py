@@ -791,10 +791,10 @@ class OwnerBot(unittest.TestCase):
             self.assertEqual(result.stat().st_mode & 0o077, 0)
 
     def test_on_demand_device_scan(self):
-        links = [{"ifname": "eth0", "link_type": "ether", "flags": ["UP"],
+        links = [{"ifname": "eth0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
                   "addr_info": [{"scope": "global", "local": "192.168.18.20", "prefixlen": 24}]}]
         routes = [{"dev": "eth0"}]
-        mac, label = next((k, v) for k, v in actions.CUSTOM_DEVICES.items() if ":" in k)
+        mac, label = next((k, v) for k, v in actions.CUSTOM_DEVICES.items() if ":" in k and not int(k[:2], 16) & 2)
         with patch.object(actions, "adguard_names", return_value=({}, {})), patch.object(actions.sp, "check_output", side_effect=[
                 json.dumps(links), json.dumps(routes), "192.168.18.4 " + mac + " Vendor\n"]) as cmd:
             result = actions.perform("devices")
