@@ -1,0 +1,14 @@
+[Unit]
+Description=Tugas lokal ALL-AI dengan pilihan tetap
+StartLimitIntervalSec=60
+StartLimitBurst=15
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/actions.py
+TimeoutStartSec=180
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=idle
