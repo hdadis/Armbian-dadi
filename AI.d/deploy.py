@@ -890,7 +890,8 @@ def run_install(app, options, args, names, results):
     app.capacity.check()
     app.credentials.collect(app, args, names)
     app.capacity.check()
-    app.run("apt-get", "update")
+    selected = set(names) - args.blocked.keys()
+    apt_work = app.apt_update_if_needed(selected, bool(options.sshfs))
     if set(names) & (
         set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
     ) and not shutil.which("curl"):
@@ -906,6 +907,7 @@ def run_install(app, options, args, names, results):
                 plan = app.Plan()
                 app.sources(plan, {name}, True)
                 plan.commit()
+                apt_work = True
             except (ValueError, OSError, sp.SubprocessError) as exc:
                 args.blocked[name] = f"Sumber vendor belum siap: {exc}"
     # Include Tailscale in the capacity calculation only (apt-get -s).
@@ -982,3 +984,7 @@ def run_install(app, options, args, names, results):
                     for n in GROUPS:
                         if results.get(n) == "selesai":
                             results[n] = "gagal aktivasi Nginx"
+    # Retain indices on partial failure for diagnosis and retry. Configuration-only
+    # updates do not trigger either a download or deletion of the APT lists.
+    if apt_work and all(results.get(name) == "selesai" for name in names):
+        app.storage_policy.finish_apt()
