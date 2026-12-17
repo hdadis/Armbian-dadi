@@ -71,6 +71,69 @@ CUSTOM_DEVICES = {
 }
 
 
+AGH_CONFIG = Path("/opt/AdGuardHome/AdGuardHome.yaml")
+
+
+def adguard_names(path=None):
+    """Read only device identity fields; never return credentials or other config."""
+    path = AGH_CONFIG if path is None else path
+    macs, ips = {}, {}
+    try:
+        import yaml
+        if path.resolve() != path:
+            return macs, ips
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+                return macs, ips
+            raw = stream.read(2**20 + 1)
+        if len(raw) > 2**20:
+            return macs, ips
+        cfg = yaml.safe_load(raw)
+        if not isinstance(cfg, dict):
+            return macs, ips
+        def add(identifier, name):
+            if not isinstance(identifier, str) or not isinstance(name, str):
+                return
+            name = " ".join(name.split())[:80]
+            if not name:
+                return
+            key = identifier.lower().replace("-", ":")
+            if re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", key):
+                macs[key] = name
+            else:
+                try:
+                    ips[str(ipaddress.ip_address(identifier))] = name
+                except ValueError:
+                    pass
+        dhcp = cfg.get("dhcp") or {}
+        if isinstance(dhcp, dict):
+            for row in dhcp.get("static_leases") or []:
+                if isinstance(row, dict):
+                    add(row.get("mac"), row.get("hostname"))
+                    add(row.get("ip"), row.get("hostname"))
+        clients = cfg.get("clients") or {}
+        if isinstance(clients, dict):
+            for row in clients.get("persistent") or []:
+                if isinstance(row, dict) and isinstance(row.get("ids"), list):
+                    for ident in row["ids"]:
+                        add(ident, row.get("name"))
+    except (OSError, ImportError, ValueError, TypeError, RecursionError):
+        return {}, {}
+    except Exception:
+        # A malformed YAML document must not prevent the device scan.
+        return {}, {}
+    return macs, ips
+
+
+def device_name(ip, mac, fallback, names):
+    macs, ips = names
+    return (macs.get(mac.lower()) or ips.get(str(ip))
+            or CUSTOM_DEVICES.get(mac.lower()) or CUSTOM_DEVICES.get(str(ip))
+            or fallback)
+
+
 def scan_devices():
     """One bounded ARP scan on the directly connected private LAN."""
     try:
@@ -104,6 +167,7 @@ def scan_devices():
             ["/usr/sbin/arp-scan", "--interface=" + interface, "--retry=2", network],
             text=True, timeout=45, stderr=sp.DEVNULL)
         devices = {}
+        names = adguard_names()
         for line in output.splitlines():
             fields = line.split(None, 2)
             if len(fields) < 2:
@@ -117,7 +181,7 @@ def scan_devices():
                     r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
                 continue
             vendor = fields[2][:80] if len(fields) > 2 else "Tidak dikenal"
-            devices[ip] = (CUSTOM_DEVICES.get(mac, CUSTOM_DEVICES.get(str(ip), vendor)), mac)
+            devices[ip] = (device_name(ip, mac, vendor, names), mac)
         lines = ["==== Connected Devices ====", f"Perangkat terdeteksi: {len(devices)}", ""]
         for ip, (name, mac) in sorted(devices.items()):
             lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
@@ -184,9 +248,10 @@ def leases():
         f"Perangkat tercatat ({len(devices)}) · DHCP/ARP, status daring belum pasti",
         ""
     ]
+    names = adguard_names()
     for ip in sorted(devices, key=lambda a: (a.version, int(a))):
         name, mac = devices[ip]
-        name = CUSTOM_DEVICES.get(mac, CUSTOM_DEVICES.get(str(ip), name))
+        name = device_name(ip, mac, name, names)
         lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
     return "\n".join(lines)
 
