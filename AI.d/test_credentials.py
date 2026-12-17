@@ -105,7 +105,7 @@ class Credentials(unittest.TestCase):
             )
         data = plan.files[self.root / "ai-cloudflared.service"][1].decode()
         self.assertNotIn(value, data + self.out.getvalue())
-        self.assertIn("--token-file %d/tunnel", data)
+        self.assertIn("--token-file ${CREDENTIALS_DIRECTORY}/tunnel", data)
 
     def test_profile(self):
         self.capture.return_value = "[]"
