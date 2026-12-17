@@ -1035,7 +1035,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-ready-v1.txt").read_bytes())),
         )
         plan.managed(monitor.parent / "adguard_clean.py", (HERE / "adguard_clean.py").read_bytes(),
-                     prior=(digest((HERE / "adguard-clean-v1.txt").read_bytes()),))
+                     prior=(digest((HERE / "adguard-clean-v1.txt").read_bytes()),
+                            digest((HERE / "adguard-clean-emmc-v1.txt").read_bytes()),))
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
         # Never remove a credential or a locally edited file.
@@ -1548,6 +1549,7 @@ def refresh_files(plan):
             digest((HERE / "refresh-clean-dns-v1.txt").read_bytes()),
             digest((HERE / "refresh-ready-v1.txt").read_bytes()),
             digest((HERE / "refresh-app-clean-v1.txt").read_bytes()),
+            digest((HERE / "refresh-emmc-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
