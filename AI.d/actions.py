@@ -20,7 +20,7 @@ sys.path.pop(0)
 
 RUNTIME = Path("/run/ai-monitor")
 RESULT = Path("/run/ai-monitor-result.json")
-CHOICES = {"clean", "restartservices", "devices"}
+CHOICES = {"clean", "restartservices", "devices", "restartdns"}
 SOURCES = (
     Path("/var/lib/misc/dnsmasq.leases"),
     Path("/var/lib/dhcp/dnsmasq.leases"),
@@ -279,6 +279,38 @@ def leases():
     return "\n".join(lines)
 
 
+def restart_dns():
+    result = []
+    for service in ("unbound", "AdGuardHome"):
+        try:
+            refresh.cmd("systemctl", "restart", service, timeout=30)
+            state = refresh.cmd("systemctl", "is-active", service, timeout=5)
+            result.append(service + " " + state)
+            if state != "active":
+                break
+            if service == "unbound":
+                # Do not interrupt AdGuard if its local upstream is unhealthy.
+                for _ in range(3):
+                    if refresh.probe("unbound", 5335):
+                        break
+                    time.sleep(1)
+                else:
+                    result.append("Unbound belum merespons DNS")
+                    break
+            else:
+                hosts = refresh.dns_ports().get("AdGuardHome", [])
+                if any(refresh.probe(service, 53, host) for host in hosts[:2]):
+                    result.append("Respons DNS OK")
+                else:
+                    result.append("Peringatan: respons DNS belum terverifikasi")
+        except (OSError, sp.SubprocessError, ValueError):
+            result.append(service + " gagal atau waktu habis")
+            break
+    if len(result) < 2 or not any(line.startswith("AdGuardHome ") for line in result):
+        result.append("AdGuardHome tidak direstart")
+    return "\n".join(result)
+
+
 def perform(action):
     if action not in CHOICES:
         raise ValueError
@@ -289,6 +321,8 @@ def perform(action):
         if action == "clean":
             return refresh.manual()
         with refresh.exclusive():
+            if action == "restartdns":
+                return restart_dns()
             result = []
             for service in ("smbd", "cups"):
                 try:
