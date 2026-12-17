@@ -30,6 +30,7 @@ import localdns
 import apt_policy
 import drives
 import adguard_filters
+import storage_policy
 
 sys.path.pop(0)
 
@@ -1183,11 +1184,7 @@ def preflight(names, sshfs):
     apt(names, False, listeners(), sshfs, budget_only=True)
 
 
-def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
-    need(
-        not apply or not {"shinobi", "tailscale"} <= names,
-        "Pisahkan persiapan Tailscale. Gunakan --install shinobi tailscale untuk urutan terpandu.",
-    )
+def apt_requirements(names, sshfs=False):
     wanted = packages(names)
     if (
         "drive" in names
@@ -1210,6 +1207,33 @@ def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
             wanted.extend(["libspa-0.2-bluetooth"])
             if not installed("pipewire-pulse"):
                 wanted.extend(["pipewire", "pipewire-pulse", "wireplumber"])
+    return wanted
+
+
+def apt_needs_index(names, sshfs=False):
+    names = set(names)
+    if "shinobi" in names and not Path("/home/Shinobi/INSTALL/installed.txt").is_file():
+        return True
+    if ("drive" in names and not drives.kernel_driver("exfat")
+            and not shutil.which("mount.exfat-fuse")):
+        return True
+    return any(not installed(p) for p in apt_requirements(names, sshfs))
+
+
+def apt_update_if_needed(names, sshfs=False):
+    if not apt_needs_index(names, sshfs):
+        print("APT: paket sudah lengkap; tidak mengunduh indeks")
+        return False
+    run("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+    return True
+
+
+def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
+    need(
+        not apply or not {"shinobi", "tailscale"} <= names,
+        "Pisahkan persiapan Tailscale. Gunakan --install shinobi tailscale untuk urutan terpandu.",
+    )
+    wanted = apt_requirements(names, sshfs)
     missing = [p for p in wanted if not installed(p)]
     if "unbound" in names:
         localdns.check_unbound(busy)
@@ -1341,6 +1365,7 @@ def shinobi(apply, approved=None, test=False):
             "Verifikasi Shinobi manual",
         )
     cctv.setup(sys.modules[__name__], uuid, approved, test=test)
+    storage_policy.clean_node_cache()
 
 
 VENDORS = {
