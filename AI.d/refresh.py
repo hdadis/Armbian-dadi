@@ -555,6 +555,81 @@ def low_priority():
         pass
 
 
+# arp-scan 1.9.x reads this six-hex-prefix database on demand.
+OUI = Path("/usr/share/arp-scan/ieee-oui.txt")
+OUI_ATTEMPT = Path("/var/lib/all-ai-oui-attempt")
+OUI_URL = "https://raw.githubusercontent.com/royhills/arp-scan/master/ieee-oui.txt"
+OUI_PERIOD = 30 * 86400
+OUI_RETRY = 86400
+
+
+def valid_oui(path):
+    if not 300000 <= path.stat().st_size <= 8 * MIB:
+        return False
+    prefixes = set()
+    with path.open(encoding="utf-8", errors="strict") as stream:
+        for line in stream:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.fullmatch(r"([0-9a-fA-F]{6})[ \t]+([^\x00-\x1f].*)", line)
+            if not match:
+                return False
+            prefixes.add(match[1].upper())
+    return len(prefixes) >= 20000
+
+
+def update_oui(dry, notes, alerts):
+    # No work on machines without arp-scan; no network requests on dry-run.
+    if not shutil.which("arp-scan") or not OUI.is_file():
+        return
+    now = time.time()
+    try:
+        for path in (OUI, OUI.parent, OUI_ATTEMPT.parent):
+            attrs = path.stat()
+            if path.resolve() != path or attrs.st_uid or attrs.st_mode & 0o022:
+                raise PermissionError("OUI path not trusted")
+        if OUI.stat().st_nlink != 1:
+            raise PermissionError("OUI database linked")
+        if now - OUI.stat().st_mtime < OUI_PERIOD:
+            return
+        if os.path.lexists(OUI_ATTEMPT):
+            attrs = OUI_ATTEMPT.lstat()
+            if (not stat.S_ISREG(attrs.st_mode) or attrs.st_uid
+                    or attrs.st_mode & 0o022 or attrs.st_nlink != 1):
+                raise PermissionError("OUI attempt state not trusted")
+            if now - attrs.st_mtime < OUI_RETRY:
+                return
+        if dry:
+            notes.append("Rencana pembaruan database Brand (30 hari)")
+            return
+        # Skip rather than compete for the last RAM/disk during install.
+        mem = Path("/proc/meminfo").read_text()
+        match = re.search(r"(?m)^MemAvailable:\s+(\d+)", mem)
+        if not match or int(match[1]) < 128 * 1024 or shutil.disk_usage(OUI.parent).free < 256 * MIB:
+            notes.append("Pembaruan Brand ditunda karena RAM atau disk")
+            return
+        if not shutil.which("curl"):
+            return
+        write_state(OUI_ATTEMPT, {"attempt": now})
+        fd, filename = tempfile.mkstemp(prefix=".oui-", dir=OUI.parent)
+        os.close(fd)
+        tmp = Path(filename)
+        try:
+            cmd("curl", "-q", "--proto", "=https", "--proto-redir", "=https",
+                "-fsSL", "--connect-timeout", "8", "--max-time", "30",
+                "--max-filesize", str(8 * MIB), "-o", str(tmp), OUI_URL, timeout=35)
+            if not valid_oui(tmp):
+                raise ValueError("OUI validation")
+            tmp.chmod(0o644)
+            os.replace(tmp, OUI)
+            notes.append("Database Brand diperbarui")
+        finally:
+            tmp.unlink(missing_ok=True)
+    except (OSError, ValueError, sp.SubprocessError):
+        alerts.append("Pembaruan database Brand gagal; database lama dipertahankan")
+
+
 def inspect(cfg, dry, light=False):
     notes, alerts = [], []
     units = inventory()
@@ -587,6 +662,7 @@ def inspect(cfg, dry, light=False):
             alerts.append("Mount unduhan tidak terdeteksi")
     check_services(cfg, units, dry, blocked, notes, alerts)
     if not blocked and not light:
+        update_oui(dry, notes, alerts)
         try:
             clean(cfg, free, points, dry, notes)
         except (OSError, sp.SubprocessError):
