@@ -235,6 +235,17 @@ class Guided(unittest.TestCase):
                         d.cups_lan(fake, path)
             self.assertEqual(path.read_bytes(), b"original")
 
+    def test_telegram_nss_dependency(self):
+        self.assertIn("libnss-systemd", app.packages({"telegram"}))
+
+    def test_telegram_identity_missing(self):
+        fake = Mock()
+        fake.need = app.need
+        for entry in ("", "ai-monitor:x:0:0:Dynamic User:/:/usr/sbin/nologin"):
+            fake.capture.return_value = entry
+            with self.assertRaises(ValueError):
+                d.verify_bot_identity(fake)
+
     def test_no_arbitrary_sshfs(self):
         for remote in [
             "root@server:/files",
