@@ -117,6 +117,19 @@ class Maintenance(unittest.TestCase):
                 cmd.call_args_list[1].args, ("systemctl", "start", "ai-monitor")
             )
 
+    def test_adguard_lan_listener(self):
+        with patch.object(r, "cmd", side_effect=[
+            'UNCONN 0 0 127.0.0.53%lo:53 *:* users:(("systemd-resolve",pid=1,fd=3))\n'
+            'UNCONN 0 0 192.168.18.20:53 *:* users:(("AdGuardHome",pid=2,fd=4))',
+            "192.0.2.1",
+        ]) as cmd:
+            notes, alerts = [], []
+            r.check_services(self.cfg, {"AdGuardHome": ("active", True)},
+                             False, False, notes, alerts)
+            self.assertFalse(alerts)
+            self.assertIn("Respons OK AdGuardHome", notes)
+            self.assertIn("@192.168.18.20", cmd.call_args.args)
+
     def test_dns_failure_read_only(self):
         self.cfg["recover"] = {"unbound"}
         alerts = []
