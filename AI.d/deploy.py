@@ -989,4 +989,4 @@ def run_install(app, options, args, names, results):
     # Retain indices on partial failure for diagnosis and retry. Configuration-only
     # updates do not trigger either a download or deletion of the APT lists.
     if apt_work and all(results.get(name) == "selesai" for name in names):
-        app.storage_policy.finish_apt()
+        print(app.storage_policy.finish_apt())
