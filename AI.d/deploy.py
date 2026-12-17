@@ -638,6 +638,8 @@ def stage(app, args, name, folder):
     if name == "adguard":
         return stage_adguard(app, args, folder)
     if name == "shinobi":
+        if getattr(args, "force_shinobi", False):
+            return app.shinobi(True, approved=args.cameras, test=True)
         return app.shinobi(True, approved=args.cameras)
     if name == "refresh":
         if getattr(args, "schedule_error", None):
@@ -858,13 +860,19 @@ def install(app, options):
                 app.localdns.check(busy, app.local_address(bind), 53)
         return
     results = {}
+    low_ram = getattr(options, "force_shinobi", False)
     try:
+        if low_ram:
+            app.capacity.TEST_LOW_RAM = True
+            print("MODE UJI: jangan mulai rekaman, awasi RAM/swap dan ruang eMMC.")
         run_install(app, options, args, names, results)
     except (ValueError, OSError, sp.SubprocessError) as exc:
         for name in names:
             results.setdefault(name, "ditunda: " + args.blocked.get(name, str(exc)))
         raise
     finally:
+        if low_ram:
+            app.capacity.TEST_LOW_RAM = False
         args.secrets.clear()
         summary(app, args, results)
     app.need(
