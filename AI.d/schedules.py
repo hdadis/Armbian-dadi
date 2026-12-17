@@ -6,7 +6,7 @@ import subprocess as sp
 import tempfile
 
 ROOT_CRON = Path("/var/spool/cron/crontabs/root")
-TIMERS = ("ai-health.timer", "ai-refresh.timer")
+TIMERS = ("ai-health.timer", "ai-refresh.timer", "ai-full-clean.timer")
 KNOWN = {
     "clean-stb.timer",
     "cleanup-stb.timer",
@@ -75,7 +75,7 @@ def activate(app, migrate=None):
     app.need(not cron or new != old, "Pola crontab root tidak dikenal. Periksa manual.")
     states.update((name, state(app, name)) for name in sorted(timers))
     if not cron and not timers and all(v == (True, True) for v in states.values()):
-        print("Kedua timer sudah aktif.")
+        print("Semua timer sudah aktif.")
         return
     if cron or timers:
         print(
@@ -86,7 +86,7 @@ def activate(app, migrate=None):
         if migrate is False:
             raise ValueError("Migrasi jadwal lama belum disetujui")
         if migrate is None and not app.credentials.yes(
-            "Cadangkan jadwal dan migrasikan ke dua timer ALL-AI?"
+            "Cadangkan jadwal dan migrasikan ke timer ALL-AI?"
         ):
             print("Migrasi ditolak. Jadwal lama dipertahankan.")
             return
