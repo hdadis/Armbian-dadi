@@ -180,11 +180,13 @@ def scan_devices():
             if ip not in ipaddress.IPv4Network(network) or not re.fullmatch(
                     r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
                 continue
-            vendor = fields[2][:80] if len(fields) > 2 else "Tidak dikenal"
-            devices[ip] = (device_name(ip, mac, vendor, names), mac)
+            vendor = " ".join(fields[2].split())[:80] if len(fields) > 2 else "Tidak dikenal"
+            if int(mac[:2], 16) & 2 or not vendor or vendor.lower().startswith(("(unknown", "unknown")):
+                vendor = "Tidak dikenal"
+            devices[ip] = (device_name(ip, mac, vendor, names), mac, vendor)
         lines = ["==== Connected Devices ====", f"Perangkat terdeteksi: {len(devices)}", ""]
-        for ip, (name, mac) in sorted(devices.items()):
-            lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
+        for ip, (name, mac, vendor) in sorted(devices.items()):
+            lines.extend((f"Nama : {name}", f"Merk : {vendor}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
         return "\n".join(lines)
     except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
         return None
@@ -252,7 +254,7 @@ def leases():
     for ip in sorted(devices, key=lambda a: (a.version, int(a))):
         name, mac = devices[ip]
         name = device_name(ip, mac, name, names)
-        lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
+        lines.extend((f"Nama : {name}", "Merk : Belum terdeteksi", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
     return "\n".join(lines)
 
 
