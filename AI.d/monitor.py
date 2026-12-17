@@ -269,12 +269,33 @@ def poll(api, owner):
                 api("sendMessage", chat_id=owner, text=reply[:3900])
 
 
+CGROUP = Path("/sys/fs/cgroup")
+
+
+def old_bot_running():
+    """Cek bot lama lewat cgroup (tanpa D-Bus). None bila tidak bisa dipastikan."""
+    if not ((CGROUP / "cgroup.controllers").exists() or (CGROUP / "systemd").is_dir()):
+        return None
+    for top in (CGROUP / "system.slice", CGROUP / "systemd" / "system.slice"):
+        try:
+            return bool((top / "armbianbot.service" / "cgroup.procs").read_text().strip())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return False
+
+
 def main():
     with (RUNTIME / "poll.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if sp.run(
-            ["systemctl", "is-active", "--quiet", "armbianbot.service"], timeout=10
-        ).returncode not in (3, 4):
+        running = old_bot_running()
+        if running is None:
+            running = sp.run(
+                ["systemctl", "is-active", "--quiet", "armbianbot.service"],
+                timeout=10,
+            ).returncode not in (3, 4)
+        if running:
             raise SystemExit(78)
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         token = (creds / "token").read_text().strip()
