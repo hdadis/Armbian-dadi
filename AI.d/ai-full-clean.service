@@ -1,0 +1,13 @@
+[Unit]
+Description=REFRESH FULL ALL-AI
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/refresh.py --manual --full
+TimeoutStartSec=300
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
