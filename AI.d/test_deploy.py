@@ -46,6 +46,14 @@ class Guided(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.args[1].modules, ["telegram"])
 
+    def test_apt_update_only_for_missing_packages(self):
+        with patch.object(app, "installed", return_value=True), patch.object(app, "run") as run:
+            self.assertFalse(app.apt_update_if_needed({"telegram", "refresh"}))
+            run.assert_not_called()
+        with patch.object(app, "installed", return_value=False), patch.object(app, "run") as run:
+            self.assertTrue(app.apt_update_if_needed({"telegram"}))
+            run.assert_called_once_with("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+
     def test_dependencies(self):
         self.assertEqual(d.select(["telegram", "telegram"]), ["refresh", "telegram"])
         self.assertEqual(d.select(["downloader"]), ["downloader", "ariang"])
