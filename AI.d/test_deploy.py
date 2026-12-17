@@ -783,12 +783,25 @@ class OwnerBot(unittest.TestCase):
             bot.time, "sleep", side_effect=lambda _: actions.main()
         ), patch.object(
             actions, "SOURCES", []
-        ):
+        ), patch.object(actions, "scan_devices", return_value=None):
             self.assertIn(
                 "Perangkat tercatat (0)", self.bot.receive(self.msg("/devices"))
             )
             self.assertFalse((self.root / "request").exists())
             self.assertEqual(result.stat().st_mode & 0o077, 0)
+
+    def test_on_demand_device_scan(self):
+        links = [{"ifname": "eth0", "link_type": "ether", "flags": ["UP"],
+                  "addr_info": [{"scope": "global", "local": "192.168.18.20", "prefixlen": 24}]}]
+        routes = [{"dev": "eth0"}]
+        mac, label = next((k, v) for k, v in actions.CUSTOM_DEVICES.items() if ":" in k)
+        with patch.object(actions.sp, "check_output", side_effect=[
+                json.dumps(links), json.dumps(routes), "192.168.18.4 " + mac + " Vendor\n"]) as cmd:
+            result = actions.perform("devices")
+        self.assertIn("Nama : " + label, result)
+        self.assertIn("-----------------------", result)
+        self.assertEqual(cmd.call_args.args[0][-1], "192.168.18.0/24")
+        self.assertIn("arp-scan", app.packages({"telegram"}))
 
     def test_original_device_layout(self):
         with patch.object(actions, "SOURCES", []):
