@@ -736,6 +736,10 @@ def stage(app, args, name, folder):
                 if previous_bot and not active(app, "armbianbot.service"):
                     app.run("systemctl", "restart", "ai-monitor.service")
             raise
+        notes, alerts = [], []
+        app.refresh.update_oui(False, notes, alerts)
+        for message in notes + alerts:
+            print(message)
     if name == "downloader":
         ensure(app, "ai-aria2", bool(tx))
     if name == "cloudflared":
