@@ -660,6 +660,8 @@ class OwnerBot(unittest.TestCase):
                 )
             )
             info = bot.ip_info()
+            self.assertIn("==== IP Detail Information ====", info)
+            self.assertIn("IP Address   :", info)
             for word in (
                 "Asia/Jakarta",
                 "Indonesia",
@@ -787,6 +789,10 @@ class OwnerBot(unittest.TestCase):
             )
             self.assertFalse((self.root / "request").exists())
             self.assertEqual(result.stat().st_mode & 0o077, 0)
+
+    def test_original_device_layout(self):
+        with patch.object(actions, "SOURCES", []):
+            self.assertTrue(actions.leases().startswith("==== Connected Devices ===="))
 
     def test_action_boundary(self):
         path = self.root / "request"
