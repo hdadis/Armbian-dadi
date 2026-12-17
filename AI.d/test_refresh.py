@@ -7,6 +7,7 @@ from unittest.mock import patch, Mock
 import installer as app
 import monitor
 import refresh as r
+import emmc_guard
 
 
 class Maintenance(unittest.TestCase):
@@ -70,7 +71,7 @@ class Maintenance(unittest.TestCase):
             cmd.assert_not_called()
 
     def test_apt_simulation_and_repeat(self):
-        with patch.object(r, "CACHE", self.dir), patch.object(
+        with patch.object(emmc_guard, "safe_tree", return_value=True), patch.object(r, "CACHE", self.dir), patch.object(
             r, "mounts", return_value=set()
         ), patch.object(r, "cache_large", return_value=True), patch.object(
             r, "cmd"
@@ -129,6 +130,36 @@ class Maintenance(unittest.TestCase):
             self.assertFalse(alerts)
             self.assertIn("Respons OK AdGuardHome", notes)
             self.assertIn("@192.168.18.20", cmd.call_args.args)
+
+    def test_external_and_cctv_cleanup_denied(self):
+        for target in ("/mnt/External", "/mnt/External/Shinobi/videos",
+                       "/home/Shinobi/videos", "/media/USB", "/var/lib/mysql"):
+            self.assertFalse(emmc_guard.safe(Path(target), tree=True))
+        with patch.object(emmc_guard, "emmc_device", side_effect=ValueError):
+            self.assertFalse(emmc_guard.safe(Path("/var/cache/apt/archives"), tree=True))
+
+    def test_nested_mount_and_symlink_denied(self):
+        path = self.dir / "cache"
+        path.mkdir()
+        link = self.dir / "link"
+        link.symlink_to(path)
+        with patch.object(emmc_guard, "emmc_device", return_value=path.stat().st_dev), patch.object(
+            emmc_guard, "mountpoints", return_value={Path("/"), path / "nested"}
+        ):
+            self.assertFalse(emmc_guard.safe(path, tree=True))
+            self.assertFalse(emmc_guard.safe(link, tree=True))
+
+    def test_non_emmc_skips_real_cleanup(self):
+        import storage_policy
+        with patch.object(emmc_guard, "safe_tree", return_value=False), patch.object(
+            storage_policy.sp, "run"
+        ) as run, patch.object(storage_policy.shutil, "rmtree") as remove, patch.object(
+            storage_policy, "node_build_running", return_value=False
+        ), patch.object(storage_policy, "NODE_CACHES", (self.dir,)):
+            self.assertIn("dilewati", storage_policy.finish_apt())
+            self.assertIn("dilewati", storage_policy.clean_node_cache())
+            run.assert_not_called()
+            remove.assert_not_called()
 
     def test_full_dry_run_never_cleans(self):
         import storage_policy as policy
