@@ -15,6 +15,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import refresh
+import adguard_clean
+import storage_policy
 
 sys.path.pop(0)
 
@@ -334,6 +336,23 @@ def restart_dns():
     return "\n".join(result)
 
 
+def clean_apps():
+    result = []
+    # Keep all original REFRESH work, and do not touch APT indices on /clean.
+    for label, cleanup in (
+        ("APT", lambda: storage_policy.finish_apt(include_indices=False)),
+        ("Node.js", storage_policy.clean_node_cache),
+        ("AdGuard", adguard_clean.clean),
+    ):
+        try:
+            report = cleanup()
+            result.extend(report if isinstance(report, list) else [report])
+        except Exception:
+            result.append(label + ": pembersihan gagal; dilanjutkan")
+    result.extend(("", "Restart DNS:", restart_dns()))
+    return "\n".join(result)
+
+
 def perform(action):
     if action not in CHOICES:
         raise ValueError
@@ -342,7 +361,7 @@ def perform(action):
         return scanned if scanned is not None else leases()
     try:
         if action == "clean":
-            return refresh.manual(after=restart_dns)
+            return refresh.manual(after=clean_apps)
         with refresh.exclusive():
             result = []
             for service in ("smbd", "cups"):
