@@ -13,7 +13,10 @@ import subprocess
 import sys
 import tempfile
 import warnings
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emmc_guard
+sys.path.pop(0)
 
 ROOT = Path("/etc/all-ai")
 CREDENTIAL = ROOT / "adguard-clean.json"
