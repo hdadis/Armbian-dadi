@@ -253,6 +253,47 @@ class Health(Fixture):
         self.assertEqual(original.read_text(), "personal")
         cmd.assert_not_called()
 
+    def test_slow_timer_listing(self):
+        def slow(*args, timeout):
+            if timeout < 12:
+                raise sp.TimeoutExpired(args, timeout)
+            self.assertTrue(30 <= timeout <= 60)
+            if args[1] == "list-unit-files":
+                return "cleanup-stb.timer enabled"
+            return "clean-stb.timer loaded active waiting"
+
+        command = self.mock(r, "cmd", side_effect=slow)
+        self.assertEqual(r.legacy_timers(), {"clean-stb.timer", "cleanup-stb.timer"})
+        self.assertEqual(command.call_count, 2)
+
+    def test_partial_timer_inventory_is_not_clearance(self):
+        for failure in (
+            sp.TimeoutExpired("systemctl", 30),
+            sp.CalledProcessError(1, "systemctl"),
+            FileNotFoundError(),
+        ):
+            with patch.object(r, "cmd", side_effect=["", failure]):
+                with self.assertRaisesRegex(r.ScheduleUnavailable, "list-unit-files"):
+                    r.legacy_timers()
+
+    def test_timeout_monitor_only(self):
+        self.mock(r, "legacy_cron", return_value=[])
+        self.mock(r, "inventory", return_value={"nginx": ("failed", True)})
+        self.mock(r, "mounts", return_value={Path("/")})
+        sample = self.mock(t, "sample", return_value=100)
+        self.mock(t, "zram_log", return_value=False)
+        self.mock(r, "cmd", side_effect=sp.TimeoutExpired("systemctl", 30))
+        writes = [self.mock(r, name) for name in ("clean", "rotate", "recover")]
+        for light in (False, True):
+            _, alerts = r.inspect(
+                {**self.cfg, "recover": {"nginx"}}, False, light=light
+            )
+            self.assertIn("Gagal nginx", alerts)
+            self.assertTrue(any("hanya pantau" in line for line in alerts))
+        self.assertEqual(sample.call_count, 2)
+        for method in writes:
+            method.assert_not_called()
+
     def test_timer_filter(self):
         listing = "fwupd-refresh.timer enabled\nai-health.timer enabled\nai-refresh.timer enabled"
         command = self.mock(r, "cmd", return_value=listing)
@@ -332,6 +373,31 @@ class Migration(Fixture):
         s.activate(app, migrate=False)
         self.yes.assert_not_called()
         self.assertTrue(all(v == (True, True) for v in self.states.values()))
+
+    def test_snapshot_reused_only_until_write(self):
+        self.cron.return_value = []
+        s.activate(app, migrate=False)
+        self.timers.assert_called_once()
+        self.dup.assert_called_once()
+        self.actions.reset_mock()
+        self.timers.return_value = {"custom-clean-stb.timer"}
+        with self.assertRaisesRegex(ValueError, "Jadwal kustom"):
+            s.activate(app, migrate=False)
+        self.actions.assert_not_called()
+
+    def test_inventory_failure_before_or_after_activation(self):
+        self.cron.return_value = []
+        initial = dict(self.states)
+        self.timers.side_effect = r.ScheduleUnavailable("timer awal")
+        with self.assertRaisesRegex(ValueError, "timer awal"):
+            s.activate(app, migrate=False)
+        self.actions.assert_not_called()
+        self.timers.side_effect = None
+        self.dup.side_effect = r.ScheduleUnavailable("timer akhir")
+        with self.assertRaisesRegex(ValueError, "timer akhir"):
+            s.activate(app, migrate=False)
+        self.assertEqual(self.states, initial)
+        self.assertTrue(self.actions.called)
 
     def test_decline(self):
         self.yes.return_value = False

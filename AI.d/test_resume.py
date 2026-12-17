@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import secrets
+import subprocess as sp
 import tempfile
 from types import SimpleNamespace as Args
 import unittest
@@ -108,6 +109,49 @@ class Resume(unittest.TestCase):
         self.assertEqual(deploy.lan(fake), ("10.1.2.3", "10.1.2.0/24"))
         self.assertEqual(deploy.lan(fake, "192.168.2.7")[0], "192.168.2.7")
         self.assertEqual(deploy.lan(fake), ("127.0.0.1", None))
+
+    def test_timer_timeout_isolated_during_real_wizard(self):
+        fake = Mock(VENDORS={}, credentials=cred, refresh=app.refresh, need=app.need)
+        args = Args(
+            user=None,
+            saved_user=None,
+            blocked={},
+            secrets={},
+            migrate=False,
+            saned_lan=None,
+            jetdirect=False,
+        )
+        results = {}
+        with patch.object(cred.resource, "setrlimit"), patch.object(
+            app.refresh, "legacy_cron", return_value=[]
+        ), patch.object(
+            app.refresh,
+            "cmd",
+            side_effect=["", sp.TimeoutExpired("list-unit-files", 30)],
+        ) as cmd, patch.object(
+            deploy.shutil, "which", return_value="curl"
+        ), patch.object(
+            deploy, "ensure"
+        ):
+            deploy.run_install(
+                fake, Args(sshfs=None), args, ["base", "refresh", "printer"], results
+            )
+        self.assertEqual(results["base"], "selesai")
+        self.assertEqual(results["printer"], "selesai")
+        self.assertIn("ditunda:", results["refresh"])
+        self.assertIn("list-unit-files", results["refresh"])
+        self.assertEqual(cmd.call_count, 2)
+        fake.refresh_files.assert_called_once()
+        fake.setup_refresh.assert_not_called()
+        fake.schedules.activate.assert_not_called()
+
+    def test_only_refresh_requests_timer_inventory(self):
+        args = Args(user=None, saved_user=None, blocked={}, secrets={})
+        with patch.object(cred.resource, "setrlimit"), patch.object(
+            app.refresh, "duplicate"
+        ) as scan:
+            cred.collect(app, args, ["base", "printer", "moc"])
+            scan.assert_not_called()
 
     def test_resume_module_isolation(self):
         fake = Mock(VENDORS={})

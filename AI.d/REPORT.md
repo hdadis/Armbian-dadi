@@ -2,6 +2,17 @@
 
 Basis 3d1a37bd3a90d7518e0e8a7e648da30fbbb9fb9c. Lingkup tinjauan manual adalah rantai ALL serta alternatif relevan. Pemeriksaan sintaks juga mencakup berkas lain di root. Tidak ada installer asli yang dijalankan. Hanya ALL-AI dan direktori baru AI.d masuk diff. Aplikasi lama, termasuk LibreOffice, tidak dijadwalkan untuk dihapus.
 
+## Regresi inventaris timer HG680P dan sandi AdGuard
+
+Pada `eda7bfa`, wizard memanggil inventaris sebelum perulangan modul. Satu `TimeoutExpired` keluar dari wizard ke penanganan kegagalan global. Akibatnya semua modul yang belum diproses menerima alasan penundaan yang sama. Panggilan inventaris tambahan terjadi saat validasi dan aktivasi jadwal REFRESH. Penyebab lambatnya systemd pada perangkat belum diukur.
+
+* Batas tiap perintah `list-units` dan `list-unit-files` untuk timer naik dari 5 menjadi 30 detik. Wizard memeriksa jadwal hanya bila REFRESH dipilih. Jika inventaris gagal, berkas untuk pemakaian manual tetap disiapkan dan aktivasi jadwal ditunda. Modul lain melanjutkan pemeriksaan masing-masing.
+* Setelah APT, pemeriksaan sebelum aktivasi memakai satu inventaris baru. Hasilnya dipakai kembali sampai ada perubahan jadwal. Setelah migrasi dan setelah aktivasi, pemeriksaan diulang. Kesalahan setelah perubahan memicu rollback. Saat inventaris gagal dalam siklus REFRESH, pemeriksaan layanan tetap berjalan tanpa pembersihan, rotasi atau pemulihan otomatis.
+* Aturan sandi AdGuard tetap 12–72 byte UTF-8. Sebelumnya wizard menyimpan kesalahan untuk dilaporkan saat giliran modul. Kini wizard langsung meminta perbaikan panjang atau konfirmasi, sebelum APT. Enter dapat melewati isian.
+* **183 tes lulus per lingkungan** di Debian x86_64 dan Python 3.10 Jammy ARM64 melalui QEMU user. Sembilan tes tambahan mencakup inventaris lambat, kegagalan parsial, isolasi modul, penggunaan ulang hasil, rollback, mode pantau dan validasi sandi. Pemeriksaan Bash, ShellCheck, wizard pseudo-terminal, unit systemd mode user, Nginx, Unbound, audio virtual, logrotate dan simulasi APT juga lulus.
+* Dengan proses `systemctl` tiruan yang tidur 6 detik, versi lama berhenti setelah 5,01 detik. Revisi ini mengenali `clean-stb.timer` setelah 6,01 detik. Pada penundaan 35 detik, simulasi instalasi berakhir setelah 30,04 detik. Modul base dan printer selesai, aktivasi REFRESH ditunda. Tidak ada paket atau timer sistem yang diubah pada uji ini.
+* Uji ulang pada HG680P fisik dengan `sudo bash ALL-AI --install`. Periksa ringkasan modul, masukkan ulang sandi yang tidak valid di wizard, dan pastikan tidak ada jadwal pemeliharaan ganda. Deteksi LAN dan profil RAM tidak diubah.
+
 ## Instalasi otomatis dan pergantian HDD
 
 Revisi lanjutan dari `a84684b` di `ai/armbian-optimization`. [Panduan pemasangan, resume dan rollback](README.md#instalasi-utama). Skrip asli dan launcher resmi Shinobi tetap utuh. Belum ada pengujian fisik revisi ini.

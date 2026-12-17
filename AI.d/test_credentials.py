@@ -128,6 +128,42 @@ class Credentials(unittest.TestCase):
             self.run.assert_called_once_with("smbpasswd", "-a", "user")
         self.assertFalse(self.root.exists())
 
+    def initial_admin(self, entries):
+        args = argparse.Namespace(user=None, saved_user=None, blocked={}, secrets={})
+        with patch.object(c.resource, "setrlimit"), patch.object(
+            c.sys.stdin, "isatty", return_value=True
+        ), patch.object(c.sys.stdout, "isatty", return_value=True), patch(
+            "builtins.input", return_value="admin"
+        ), patch.object(
+            c.getpass, "getpass", side_effect=entries
+        ) as read:
+            c.collect(i, args, ["adguard"])
+            self.assertEqual(read.call_count, len(entries))
+        self.run.assert_not_called()
+        return args
+
+    def test_adguard_retry_before_install(self):
+        short = secrets.token_hex(5)
+        long = "é" * 37
+        valid = secrets.token_hex(6)
+        args = self.initial_admin([short, long, valid, short, valid, valid])
+        self.assertEqual(args.secrets["adguard"], ("admin", valid))
+        self.assertFalse(args.blocked)
+        output = self.out.getvalue()
+        self.assertEqual(output.count("12–72 byte"), 2)
+        self.assertIn("Input berbeda", output)
+        for value in (valid, short, long):
+            self.assertNotIn(value, output)
+
+    def test_adguard_skip_and_utf8_limit(self):
+        args = self.initial_admin([""])
+        self.assertEqual(set(args.blocked), {"adguard"})
+        self.assertFalse(args.secrets)
+        self.assertIn("AdGuard ditunda", self.out.getvalue())
+        boundary = "é" * 36
+        args = self.initial_admin([boundary, boundary])
+        self.assertEqual(args.secrets["adguard"], ("admin", boundary))
+
     def test_adguard(self):
         import bcrypt, yaml
 

@@ -170,21 +170,37 @@ def legacy_cron(base=Path("/")):
             yield file
 
 
+TIMER_TIMEOUT = 30
+
+
+class ScheduleUnavailable(ValueError):
+    """An incomplete inventory must never be interpreted as an empty one."""
+
+
 def legacy_timers():
     found = set()
     for args in [
         ["list-units", "--state=active,activating,waiting"],
         ["list-unit-files", "--state=enabled,enabled-runtime"],
     ]:
-        timers = cmd(
-            "systemctl",
-            *args,
-            "--type=timer",
-            "--no-legend",
-            "--plain",
-            "--no-pager",
-            timeout=5,
-        )
+        try:
+            timers = cmd(
+                "systemctl",
+                *args,
+                "--type=timer",
+                "--no-legend",
+                "--plain",
+                "--no-pager",
+                timeout=TIMER_TIMEOUT,
+            )
+        except sp.TimeoutExpired as exc:
+            raise ScheduleUnavailable(
+                f"Inventaris timer systemctl {args[0]} melewati {TIMER_TIMEOUT} detik"
+            ) from exc
+        except (OSError, sp.SubprocessError, UnicodeError) as exc:
+            raise ScheduleUnavailable(
+                f"Inventaris timer systemctl {args[0]} gagal"
+            ) from exc
         for line in timers.splitlines():
             name = line.strip().split()[0] if line.strip() else ""
             if name not in ("ai-refresh.timer", "ai-health.timer") and re.search(
@@ -543,9 +559,14 @@ def inspect(cfg, dry, light=False):
     notes, alerts = [], []
     units = inventory()
     points = mounts()
-    blocked = duplicate()
-    if blocked:
-        alerts.append("Jadwal REFRESH lain terdeteksi, hanya pantau")
+    try:
+        blocked = duplicate()
+    except ScheduleUnavailable as exc:
+        blocked = True
+        alerts.append(f"{exc}, hanya pantau")
+    else:
+        if blocked:
+            alerts.append("Jadwal REFRESH lain terdeteksi, hanya pantau")
     free = telemetry.sample(cfg, notes, alerts, light)
     notes.append("Unit terdeteksi: " + ", ".join(sorted(units)))
     if not light and "nginx" in units:

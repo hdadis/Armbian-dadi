@@ -61,8 +61,11 @@ def restore(name, old):
 
 def activate(app, migrate=None):
     r = app.refresh
-    cron = set(r.legacy_cron())
+    states = {name: state(app, name) for name in TIMERS}
+    # One fresh snapshot after package installation, shared by validation and
+    # activation until the first write. Never cache across schedule changes.
     timers = r.legacy_timers()
+    cron = set(r.legacy_cron())
     app.need(
         not cron - {ROOT_CRON} and not timers - KNOWN,
         "Jadwal kustom terdeteksi. Periksa cron/timer secara manual. Timer baru tidak diaktifkan.",
@@ -70,7 +73,7 @@ def activate(app, migrate=None):
     old = crontab() if cron else b""
     new = migrate_lines(old)
     app.need(not cron or new != old, "Pola crontab root tidak dikenal. Periksa manual.")
-    states = {name: state(app, name) for name in [*sorted(timers), *TIMERS]}
+    states.update((name, state(app, name)) for name in sorted(timers))
     if not cron and not timers and all(v == (True, True) for v in states.values()):
         print("Kedua timer sudah aktif.")
         return
@@ -114,7 +117,8 @@ def activate(app, migrate=None):
             app.need(state(app, name) == states[name], "Status timer lama berubah")
             changed.append(name)
             ctl("disable", "--now", name)
-        app.need(not r.duplicate(), "Jadwal lain masih ada")
+        if writing or changed:
+            app.need(not r.duplicate(), "Jadwal lain masih ada")
         for name in TIMERS:
             if states[name] != (True, True):
                 changed.append(name)

@@ -28,14 +28,30 @@ def require(ok, reason):
         raise InputError(reason)
 
 
-def hidden(label):
+def hidden(label, validate=None):
     # getpass normally falls back to echoed input on terminal errors.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         value = getpass.getpass(label + " (Enter = pertahankan) > ")
+        if value and validate:
+            validate(value)
         if value and getpass.getpass("Ulangi > ") != value:
             raise InputError("Input berbeda")
         return value
+
+
+def adguard_password():
+    def validate(value):
+        require(
+            12 <= len(value.encode("utf-8")) <= 72,
+            "Sandi AdGuard perlu 12–72 byte UTF-8.",
+        )
+
+    while True:
+        try:
+            return hidden("Sandi admin AdGuard baru (12–72 byte UTF-8)", validate)
+        except InputError as exc:
+            print(exc, "Coba lagi atau tekan Enter untuk melewati.")
 
 
 def yes(label):
@@ -161,10 +177,9 @@ def adguard(app, plan):
     matches = [index for index, item in enumerate(cfg["users"]) if item["name"] == user]
     require(user and len(matches) == 1, "Akun tidak unik")
     index = matches[0]
-    password = hidden("Sandi AdGuard baru")
+    password = adguard_password()
     if not password:
         return
-    require(12 <= len(password.encode()) <= 72, "Gunakan 12–72 byte")
     hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=10)).decode()
     # Only replace the selected scalar. Reject aliases and ambiguous mappings.
     require(
@@ -355,8 +370,10 @@ def collect(app, args, names):
             re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", username),
             "Nama admin AdGuard belum valid",
         )
-        password = hidden("Sandi admin AdGuard baru (12–72 byte)")
-        require(12 <= len(password.encode()) <= 72, "Sandi AdGuard perlu 12–72 byte")
+        password = adguard_password()
+        if not password:
+            print("AdGuard ditunda karena sandi belum diisi.")
+            raise InputError("Sandi admin AdGuard belum diisi")
         args.secrets["adguard"] = (username, password)
 
     handle({"adguard"}, adguard_initial)
@@ -373,12 +390,18 @@ def collect(app, args, names):
             args.switch_bot = consent(
                 "Alihkan bot lama ke ALL-AI tanpa menghapus filenya?"
             )
-    if "refresh" in names and (
-        any(app.refresh.legacy_cron()) or app.refresh.legacy_timers()
-    ):
-        args.migrate = consent(
-            "Cadangkan dan migrasikan jadwal REFRESH lama yang dikenali?"
-        )
+    if "refresh" in names:
+        # This check is for consent only. APT can change timers before activation.
+        try:
+            conflict = app.refresh.duplicate()
+        except (ValueError, OSError, sp.SubprocessError) as exc:
+            args.schedule_error = f"Jadwal REFRESH belum terverifikasi ({exc})"
+            print(args.schedule_error, "Aktivasi timer ditunda.")
+        else:
+            if conflict:
+                args.migrate = consent(
+                    "Cadangkan dan migrasikan jadwal REFRESH lama yang dikenali?"
+                )
     if "shinobi" in names:
         args.cameras = (
             Path(app.SYSTEM + app.cctv.UNIT).is_file() and app.cctv.TARGET.is_mount()

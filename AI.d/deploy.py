@@ -549,6 +549,12 @@ def stage(app, args, name, folder):
     if name == "shinobi":
         return app.shinobi(True, approved=args.cameras)
     if name == "refresh":
+        if getattr(args, "schedule_error", None):
+            # Manual REFRESH and Telegram need the files, not systemd timers.
+            plan = app.Plan()
+            app.refresh_files(plan)
+            plan.commit()
+            raise Pending(args.schedule_error)
         app.setup_refresh()
         app.schedules.activate(app, migrate=args.migrate)
         return
@@ -721,6 +727,7 @@ def install(app, options):
             "switch_bot": False,
             "narrow": False,
             "migrate": False,
+            "schedule_error": None,
         }
     )
     print("IP LAN", lan_ip, "bind", bind)

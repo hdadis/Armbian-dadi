@@ -1363,6 +1363,7 @@ def refresh_files(plan):
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
         prior=(
+            "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
             "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
