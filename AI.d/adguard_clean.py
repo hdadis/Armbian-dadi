@@ -55,8 +55,10 @@ def verified_storage(pid, cfg):
     proc = Path("/proc") / str(pid)
     if (proc / "exe").resolve(strict=True) != base / "AdGuardHome":
         raise ValueError("unknown executable")
-    if (proc / "cwd").resolve(strict=True) != base:
-        raise ValueError("unknown working directory")
+    # AdGuard defaults its own work-dir to the executable directory,
+    # independently of the service process cwd. Require exact known flags
+    # and corroborate the runtime data location if cwd differs.
+    cwd = (proc / "cwd").resolve(strict=True)
     raw = (proc / "cmdline").read_bytes().split(b"\0")
     args = [a.decode() for a in raw[1:] if a]
     allowed = {"-s": "run", "--service": "run", "-c": str(CONFIG),
@@ -72,6 +74,18 @@ def verified_storage(pid, cfg):
             value = args.pop(0)
         if allowed.get(key) != value:
             raise ValueError("custom runtime paths")
+    if cwd != base:
+        stats = base / "data" / "stats.db"
+        confirmed = False
+        for fd in (proc / "fd").iterdir():
+            try:
+                if fd.readlink() == stats and os.path.samestat(fd.stat(), stats.stat()):
+                    confirmed = True
+                    break
+            except FileNotFoundError:
+                continue
+        if not confirmed:
+            raise ValueError("AdGuard work-dir not corroborated by open stats database")
     for section in ("querylog", "statistics"):
         if (cfg.get(section) or {}).get("dir_path") not in (None, "", str(base / "data")):
             raise ValueError("custom data directory")
