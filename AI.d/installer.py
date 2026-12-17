@@ -584,6 +584,99 @@ def site(plan, name, addr, port, root, busy, extra=""):
     plan.checks.append(["nginx", "-t"])
 
 
+def ariang_body(addr, subnet=None):
+    """Expose the UI and same-origin JSON-RPC only to the selected LAN."""
+    addr = str(ipaddress.IPv4Address(addr))
+    listen = ""
+    allow = ""
+    if addr != "127.0.0.1":
+        net = ipaddress.IPv4Network(subnet)
+        ip = ipaddress.IPv4Address(addr)
+        need(any(net.subnet_of(ipaddress.IPv4Network(n)) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+             and ip in net, "Subnet AriaNg tidak aman")
+        listen = f"    listen {addr}:6880;\n"
+        allow = f"    allow {net};\n"
+    return f"""server {{
+    listen 127.0.0.1:6880;
+{listen}    server_name _;
+    root /var/www/all-ai-ariang;
+    index index.html;
+    sendfile on;
+    keepalive_timeout 15;
+    access_log off;
+    disable_symlinks on;
+
+    allow 127.0.0.1;
+{allow}    deny all;
+
+    location ~ /\\. {{ deny all; }}
+
+    location = /jsonrpc {{
+        proxy_pass http://127.0.0.1:6800/jsonrpc;
+        proxy_http_version 1.1;
+    }}
+
+    location ~* \\.(css|js|png|jpg|webp|woff2)$ {{
+        expires 1d;
+    }}
+
+    location / {{
+        try_files $uri $uri/ =404;
+    }}
+}}
+"""
+
+
+def ariang_site(plan, addr, busy):
+    path = Path("/etc/nginx/conf.d/all-ai-ariang.conf")
+    addr = local_address(addr)
+    subnet = None
+    if addr != "127.0.0.1":
+        interfaces = json.loads(capture("ip", "-j", "-4", "addr", "show"))
+        networks = {str(ipaddress.IPv4Interface(
+            f"{a['local']}/{a['prefixlen']}").network)
+            for interface in interfaces for a in interface["addr_info"]
+            if a["local"] == addr}
+        need(len(networks) == 1, "Subnet AriaNg tidak ditemukan")
+        subnet = networks.pop()
+    body = ariang_body(addr, subnet)
+    for host in {addr, "127.0.0.1"}:
+        free_port(6880, busy, str(path), host, "nginx")
+    # Migrate only the exact previous loopback template or a recognized
+    # LAN template, never arbitrary administrator-edited configuration.
+    legacy = """server {
+    listen 127.0.0.1:6880;
+    server_name _;
+    root /var/www/all-ai-ariang;
+    index index.html;
+    sendfile on;
+    keepalive_timeout 15;
+    access_log off;
+    disable_symlinks on;
+    location ~ /\\. { deny all; }
+    
+    location ~* \\.(css|js|png|jpg|webp|woff2)$ { expires 1d; }
+    location / { try_files $uri $uri/ =404; }
+}
+"""
+    prior = [digest(legacy.encode()), digest(ariang_body("127.0.0.1").encode())]
+    old = current(path)
+    if old:
+        match = re.search(rb"(?m)^    listen ([0-9.]+):6880;\n", old)
+        hosts = re.findall(rb"(?m)^    listen ([0-9.]+):6880;\n", old)
+        nets = re.findall(rb"(?m)^    allow ([0-9.]+/[0-9]+);\n", old)
+        if match and len(hosts) == 2 and len(nets) == 1:
+            try:
+                known = ariang_body(hosts[1].decode(), nets[0].decode()).encode()
+                if known == old:
+                    prior.append(digest(old))
+            except ValueError:
+                pass
+    plan.managed(path, body, prior=tuple(prior))
+    plan.checks.append(["nginx", "-t"])
+
+
 def unit(plan, name, command, options, dependencies="", prior=()):
     path = SYSTEM + name + ".service"
     plan.managed(
@@ -1015,7 +1108,7 @@ WorkingDirectory=/mnt/External/Downloads/IDM""",
         with zipfile.ZipFile(io.BytesIO(checked(args.archive, args.sha256))) as z:
             need(z.getinfo("index.html").file_size < 16 * 2**20, "Arsip terlalu besar")
             plan.add("/var/www/all-ai-ariang/index.html", z.read("index.html"))
-        site(plan, "ariang", "127.0.0.1", 6880, "/var/www/all-ai-ariang", busy)
+        ariang_site(plan, addr, busy)
     if "cloudflared" in names:
         need(
             not (
