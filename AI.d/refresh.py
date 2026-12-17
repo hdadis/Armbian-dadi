@@ -773,7 +773,7 @@ def exclusive():
         os.close(fd)
 
 
-def manual(dry=False, full=False):
+def manual(dry=False, full=False, after=None):
     with exclusive():
         low_priority()
         notes, alerts = inspect(config(), dry)
@@ -788,6 +788,8 @@ def manual(dry=False, full=False):
                     storage_policy.full_cleanup(dry, notes, alerts)
                 finally:
                     sys.path.pop(0)
+        if after is not None and not dry:
+            notes.extend(("", "Restart DNS:", *after().splitlines()))
         return "\n".join(
             [
                 ("Simulasi REFRESH" if dry else "REFRESH") + (" FULL" if full else ""),
