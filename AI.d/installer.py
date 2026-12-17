@@ -1007,6 +1007,7 @@ def modules(plan, args, names, busy):
                 digest((HERE / "monitor-legacy.txt").read_bytes()),
                 digest((HERE / "monitor-format-v1.txt").read_bytes()),
                 digest((HERE / "monitor-confirm-v1.txt").read_bytes()),
+                digest((HERE / "monitor-direct-v1.txt").read_bytes()),
             ),
         )
         plan.managed(
@@ -1019,7 +1020,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-adguard-v1.txt").read_bytes()),
                    digest((HERE / "actions-vendor-v1.txt").read_bytes()),
                    digest((HERE / "actions-brand-v1.txt").read_bytes()),
-                   digest((HERE / "actions-lan-v1.txt").read_bytes())),
+                   digest((HERE / "actions-lan-v1.txt").read_bytes()),
+                   digest((HERE / "actions-short-brand-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
@@ -1528,6 +1530,7 @@ def refresh_files(plan):
             digest((HERE / "refresh-pre-oui.txt").read_bytes()),
             digest((HERE / "refresh-oui-v1.txt").read_bytes()),
             digest((HERE / "refresh-health-v1.txt").read_bytes()),
+            digest((HERE / "refresh-full-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
