@@ -585,7 +585,9 @@ class OwnerBot(unittest.TestCase):
     def test_single_poll(self):
         with patch.object(bot, "RUNTIME", self.root), patch.object(
             bot.sp, "run"
-        ) as run, patch.object(bot, "poll") as poll:
+        ) as run, patch.object(bot, "poll") as poll, patch.object(
+            bot, "old_bot_running", return_value=None
+        ):
             with (self.root / "poll.lock").open("a") as lock:
                 bot.fcntl.flock(lock, bot.fcntl.LOCK_EX)
                 with self.assertRaises(BlockingIOError):
@@ -595,6 +597,19 @@ class OwnerBot(unittest.TestCase):
                 bot.main()
             self.assertEqual(err.exception.code, 78)
             poll.assert_not_called()
+
+    def test_old_bot_cgroup(self):
+        cg = self.root / "cg"
+        procs = cg / "system.slice" / "armbianbot.service" / "cgroup.procs"
+        procs.parent.mkdir(parents=True)
+        (cg / "cgroup.controllers").write_text("cpu")
+        with patch.object(bot, "CGROUP", cg):
+            procs.write_text("")
+            self.assertIs(bot.old_bot_running(), False)
+            procs.write_text("42\n")
+            self.assertIs(bot.old_bot_running(), True)
+        with patch.object(bot, "CGROUP", self.root / "kosong"):
+            self.assertIsNone(bot.old_bot_running())
 
     def test_remote_conflict(self):
         with patch.object(
