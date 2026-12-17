@@ -223,7 +223,9 @@ Gunakan argumen di kolom pertama setelah `--dry-run` dan `--apply`. Untuk `--pre
 | `telegram`, `downloader --user USER` | Siapkan kredensial dan penyimpanan seperti di bawah. |
 | `refresh` | Jalankan terpisah. Lihat [REFRESH adaptif](#refresh-adaptif) untuk pemasangan, jadwal dan ambang pembersihan. |
 
-Nginx dan NES memakai loopback secara default. Tambahkan `--bind IP_LAN` hanya bila akses LAN diperlukan. Pastikan nginx.conf menyertakan conf.d/*.conf, lalu `sudo nginx -t && sudo systemctl reload nginx` saat siap. Jangan membuka AriaNg ke internet. Port yang dipakai konfigurasi lama tidak diambil alih.
+Pada jalur manual, Nginx dan NES memakai loopback secara default; tambahkan `--bind IP_LAN` bila akses LAN diperlukan. Pada jalur `--install`, alamat LAN dipilih otomatis atau melalui `--bind`. Pastikan nginx.conf menyertakan conf.d/*.conf, lalu `sudo nginx -t && sudo systemctl reload nginx` saat siap. Jangan membuka AriaNg ke internet. Port yang dipakai konfigurasi lama tidak diambil alih.
+
+**Akses website Nginx:** gunakan `http://IP_LAN:8282/` (HTTP, bukan HTTPS). Port 8282 tidak menyediakan TLS secara bawaan. Jika browser menampilkan `ERR_SSL_PROTOCOL_ERROR`, periksa apakah browser menaikkan koneksi menjadi HTTPS. Uji `curl -I http://IP_LAN:8282/` dari STB dan, bila perlu, dari komputer klien (`curl.exe` pada Windows). Respons `200 OK` dan hasil `nginx -t` yang sukses tidak memerlukan pemasangan ulang atau perubahan konfigurasi Nginx. Untuk akses HTTPS, siapkan terminasi TLS terpisah; jangan mengirim informasi sensitif melalui HTTP.
 
 ## DNS dan DHCP
 
