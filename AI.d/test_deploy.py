@@ -120,8 +120,33 @@ class Guided(unittest.TestCase):
         raw = 'dns:\n  upstream_dns: ["127.0.0.1:5335"]\n  cache_size: 1\nuser_rules:\n  - example.org\n'
         out = app.dns_config(raw, False, True)
         self.assertEqual(out, app.dns_config(out, False, True))
-        self.assertEqual(len(yaml.safe_load(out)["user_rules"]), 23)
+        self.assertEqual(len(yaml.safe_load(out)["user_rules"]), 26)
         self.assertIn("example.org", out)
+
+    def test_combined_adguard_migration(self):
+        import yaml
+        import adguard_filters as filters
+
+        cfg = {
+            "dns": {"upstream_dns": ["127.0.0.1:5335"], "cache_size": 1048576},
+            "filters": [
+                {"id": 1, "url": filters.SOURCES[0], "enabled": True},
+                {"id": 2, "url": "https://example.org/custom.txt", "enabled": True},
+            ],
+            "user_rules": ["example.org"],
+            "dhcp": {"enabled": False},
+        }
+        raw = yaml.safe_dump(cfg, sort_keys=False)
+        out = app.dns_config(raw, False, combined=True)
+        parsed = yaml.safe_load(out)
+        self.assertEqual(out, app.dns_config(out, False, combined=True))
+        self.assertEqual(parsed["dns"], cfg["dns"])
+        self.assertEqual(parsed["dhcp"], cfg["dhcp"])
+        self.assertEqual([f["url"] for f in parsed["filters"]],
+                         ["https://example.org/custom.txt", filters.URL])
+        self.assertEqual(len(parsed["user_rules"]), 26)
+        self.assertIn("@@||mtalk.google.com^$important", parsed["user_rules"])
+        self.assertEqual(parsed["filtering"]["filters_update_interval"], 72)
 
     def test_no_arbitrary_sshfs(self):
         for remote in [
