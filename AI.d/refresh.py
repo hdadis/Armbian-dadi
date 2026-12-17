@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import fcntl
 import http.client
+import ipaddress
 import hashlib
 import stat
 import shutil
@@ -268,7 +269,7 @@ def clean(cfg, free, points, dry, notes):
         notes.append("Autoclean paket usang selesai")
 
 
-def probe(name, port):
+def probe(name, port, host="127.0.0.1"):
     try:
         if name == "tailscaled":
             return (
@@ -282,7 +283,7 @@ def probe(name, port):
             "+time=2",
             "+tries=1",
             "+short",
-            "@127.0.0.1",
+            "@" + host,
             "-p",
             str(port),
             "example.org",
@@ -298,20 +299,73 @@ def probe(name, port):
 
 
 def dns_ports():
-    listening = set()
-    for line in cmd("ss", "-Hlun").splitlines():
-        # ss with only UDP selected omits the protocol column.
-        for token in line.split():
-            if token in {
-                "127.0.0.1:53",
-                "0.0.0.0:53",
-                "*:53",
-                "127.0.0.1:5335",
-                "0.0.0.0:5335",
-                "*:5335",
-            }:
-                listening.add(int(token.rsplit(":", 1)[1]))
-    return listening
+    # Use kernel-reported local listeners, never a configured remote resolver.
+    listening = {}
+    for line in cmd("ss", "-Hlunp").splitlines():
+        fields = line.split()
+        if len(fields) < 5:
+            continue
+        host, sep, port = fields[3].rpartition(":")
+        if not sep or port not in {"53", "5335"}:
+            continue
+        host = host.strip("[]")
+        if host in {"*", "0.0.0.0", "::"}:
+            host = "::1" if host == "::" else "127.0.0.1"
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        if address.is_unspecified or address.is_multicast or address.is_link_local:
+            continue
+        if port == "53" and re.search(r'\("AdGuardHome",pid=\d+', line):
+            name = "AdGuardHome"
+        elif port == "5335" and address.is_loopback:
+            name = "unbound"
+        else:
+            continue
+        listening.setdefault(name, set()).add(str(address))
+    return {name: sorted(hosts, key=lambda h: (not ipaddress.ip_address(h).is_loopback,
+                                              ipaddress.ip_address(h).version, h))
+            for name, hosts in listening.items()}
+
+
+def pm2_camera():
+    # Read existing process metadata only; invoking pm2 can spawn a daemon.
+    base = Path("/root/.pm2")
+    try:
+        daemon = int((base / "pm2.pid").read_text().strip())
+        proc = Path("/proc") / str(daemon)
+        if daemon <= 1 or proc.stat().st_uid != 0 or b"PM2" not in (proc / "cmdline").read_bytes():
+            return False
+        for file in (base / "pids").glob("camera-*.pid"):
+            try:
+                pid = int(file.read_text().strip())
+                child = Path("/proc") / str(pid)
+                if pid <= 1 or child.stat().st_uid != 0:
+                    continue
+                status = (child / "status").read_text()
+                if (re.search(r"(?m)^PPid:\s+" + str(daemon) + r"$", status)
+                        and re.search(r"(?m)^State:\s+[^ZX]", status)
+                        and (child / "cwd").resolve() == Path("/home/Shinobi")):
+                    return True
+            except (OSError, ValueError):
+                continue
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def cctv_mount():
+    external = Path("/mnt/External")
+    source = external / "Shinobi/videos"
+    target = Path("/home/Shinobi/videos")
+    try:
+        return (external.is_mount() and target.is_mount()
+                and source.resolve() == source and target.resolve() == target
+                and source.stat().st_dev != Path("/").stat().st_dev
+                and os.path.samestat(source.stat(), target.stat()))
+    except OSError:
+        return False
 
 
 def http_probe():
@@ -429,7 +483,7 @@ def recover(name, dry, notes):
 
 def check_services(cfg, units, dry, blocked, notes, alerts):
     ports = {"unbound": 5335, "AdGuardHome": 53}
-    listening = set()
+    listening = {}
     if cfg["dns_check"] and any(
         name in units and units[name][0] == "active" for name in ports
     ):
@@ -454,10 +508,14 @@ def check_services(cfg, units, dry, blocked, notes, alerts):
             alerts.append("Gagal " + name)
         elif state == "active":
             if name == "tailscaled" or (cfg["dns_check"] and name in ports):
-                if name in ports and ports[name] not in listening:
-                    alerts.append("DNS loopback tidak ditemukan: " + name)
-                    continue
-                ok = probe(name, ports.get(name))
+                if name in ports:
+                    hosts = listening.get(name, [])
+                    if not hosts:
+                        alerts.append("DNS lokal tidak ditemukan: " + name)
+                        continue
+                    ok = any(probe(name, ports[name], host) for host in hosts[:2])
+                else:
+                    ok = probe(name, None)
             else:
                 ok = functional(name)
             if ok is False:
@@ -465,7 +523,19 @@ def check_services(cfg, units, dry, blocked, notes, alerts):
             elif ok is True:
                 notes.append("Respons OK " + name)
         elif enabled and state == "inactive":
-            notes.append("Tidak aktif " + name + " (dibiarkan)")
+            if name != "pm2-root":
+                notes.append("Tidak aktif " + name + " (dibiarkan)")
+    if "pm2-root" in units or "shinobi" in units:
+        if pm2_camera():
+            notes.append("Shinobi camera: proses PM2 terdeteksi")
+            if units.get("pm2-root", ("", False))[0] == "inactive":
+                notes.append("PM2 berjalan di luar unit systemd")
+        elif "pm2-root" in units:
+            alerts.append("Shinobi camera belum terverifikasi melalui PID PM2")
+        if cctv_mount():
+            notes.append("Mount rekaman Shinobi OK")
+        else:
+            alerts.append("Mount rekaman Shinobi tidak terverifikasi; jangan mulai kamera")
 
 
 LOGDIR = Path("/var/log/all-ai")
