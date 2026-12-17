@@ -70,13 +70,22 @@ def verified_storage(pid, cfg):
         if allowed.get(key) != value:
             raise ValueError("custom runtime paths")
     for section in ("querylog", "statistics"):
-        if (cfg.get(section) or {}).get("dir_path"):
+        if (cfg.get(section) or {}).get("dir_path") not in (None, "", str(base / "data")):
             raise ValueError("custom data directory")
     if not emmc_guard.safe(CONFIG) or not emmc_guard.safe_tree(base / "data"):
         raise ValueError("AdGuard data not on verified eMMC")
-    # Vendor service must see the same files, without its own nested mount.
-    if (proc / "ns/mnt").stat().st_ino != Path("/proc/self/ns/mnt").stat().st_ino:
-        raise ValueError("different mount namespace")
+    # ai-actions has PrivateTmp; compare only the relevant mounts and inode
+    # identities instead of requiring identical mount namespaces.
+    data = base / "data"
+    for path in (CONFIG, data):
+        visible = proc / "root" / str(path).lstrip("/")
+        if not os.path.samestat(path.stat(), visible.stat()):
+            raise ValueError("different service filesystem")
+    for line in (proc / "mountinfo").read_text().splitlines():
+        point = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]))
+        if point != Path("/") and (point == data or point in data.parents
+                                   or data in point.parents or point == CONFIG):
+            raise ValueError("service data on separate mount")
 
 
 def endpoint():
@@ -147,6 +156,8 @@ def clean():
     result = []
     for name, label in OPERATIONS:
         try:
+            if endpoint() != target:
+                raise ValueError("endpoint changed")
             status = api(target, header, "POST", name)
             result.append("AdGuard " + label + (": Cleared" if status == 200 else ": gagal (HTTP " + str(status) + ")"))
             if status in (401, 403):
