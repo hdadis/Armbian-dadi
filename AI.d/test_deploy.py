@@ -569,18 +569,6 @@ class OwnerBot(unittest.TestCase):
         }
         return {"message": {**msg, **kwargs}}
 
-    def button(self, cmd, index=0):
-        self.bot.receive(self.msg(cmd))
-        markup = json.loads(self.api.call_args.kwargs["reply_markup"])
-        return {
-            "callback_query": {
-                "message": {"chat": {"type": "private", "id": 1}, "message_id": 7},
-                "from": {"id": 1},
-                "data": markup["inline_keyboard"][0][index]["callback_data"],
-                "id": "q",
-            }
-        }
-
     def test_menu(self):
         bot.register(self.api, 1)
         self.api.assert_any_call("deleteMyCommands")
@@ -674,37 +662,19 @@ class OwnerBot(unittest.TestCase):
             url.side_effect = TimeoutError
             self.assertIn("10.0.0.1", bot.ip_info())
 
-    def test_confirm_once(self):
-        for cmd in ["clean", "restartservices"]:
+    def test_direct_owner_actions(self):
+        for action in ("clean", "restartservices"):
             with patch.object(bot, "request", return_value="ok") as req:
-                cb = self.button("/" + cmd)
-                req.assert_not_called()
-                self.assertEqual(self.bot.receive(cb), "ok")
-                self.assertIsNone(self.bot.receive(cb))
-                req.assert_called_once_with(cmd)
+                self.assertEqual(self.bot.receive(self.msg("/" + action)), "ok")
+                req.assert_called_once_with(action)
+                self.assertNotIn("reply_markup", self.api.call_args.kwargs)
 
-    def test_cancel_and_expiry(self):
+    def test_obsolete_callbacks_ignored(self):
         with patch.object(bot, "request") as req:
-            self.bot.receive(self.button("/clean", 1))
-            old = self.button("/clean")
-            new = self.button("/restartservices")
-            self.bot.receive(old)
-            with patch.object(
-                bot.time, "monotonic", return_value=time.monotonic() + 65
-            ):
-                self.bot.receive(new)
-            req.assert_not_called()
-
-    def test_wrong_button_context(self):
-        with patch.object(bot, "request") as req:
-            q = self.button("/clean")["callback_query"]
-            for altered in [
-                {"from": {"id": 2}},
-                {"data": "yes:fake"},
-                {"message": {**q["message"], "message_id": 9}},
-                {"message": {"message_id": 7, "chat": {"id": 1, "type": "group"}}},
-            ]:
-                self.bot.receive({"callback_query": {**q, **altered}})
+            self.assertIsNone(self.bot.receive({"callback_query": {
+                "from": {"id": 1}, "data": "yes:old",
+                "message": {"chat": {"type": "private", "id": 1}},
+            }}))
             req.assert_not_called()
 
     def test_single_poll(self):
@@ -873,7 +843,7 @@ class OwnerBot(unittest.TestCase):
         ) as publish:
             with patch.object(bot, "request", side_effect=actions.perform):
                 self.assertEqual(
-                    self.bot.receive(self.button("/clean")), refresh.manual()
+                    self.bot.receive(self.msg("/clean")), refresh.manual()
                 )
             refresh.manual(True)
             refresh.scheduled()
