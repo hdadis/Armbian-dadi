@@ -790,6 +790,13 @@ class OwnerBot(unittest.TestCase):
             self.assertFalse((self.root / "request").exists())
             self.assertEqual(result.stat().st_mode & 0o077, 0)
 
+    def test_short_brand(self):
+        self.assertEqual(actions.short_brand("HUAWEI TECHNOLOGIES CO.,LTD"), "Huawei")
+        self.assertEqual(actions.short_brand("Beijing Xiaomi Electronics Co.,Ltd"), "Xiaomi")
+        self.assertEqual(actions.short_brand("TP-LINK TECHNOLOGIES CO.,LTD"), "TP-Link")
+        self.assertEqual(actions.short_brand("Tidak dikenal"), "Tidak dikenal")
+        self.assertEqual(actions.short_brand("Other Vendor"), "Other Vendor")
+
     def test_on_demand_device_scan(self):
         links = [{"ifname": "eth0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
                   "addr_info": [{"scope": "global", "local": "192.168.18.20", "prefixlen": 24}]}]
