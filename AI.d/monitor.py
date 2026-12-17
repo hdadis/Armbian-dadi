@@ -148,11 +148,10 @@ class Bot:
     def __init__(self, owner, api):
         self.owner = owner
         self.api = api
-        self.pending = None
 
     def receive(self, update):
         if "callback_query" in update:
-            return self.confirm(update["callback_query"])
+            return  # Old confirmation buttons must never execute an action.
         msg = update.get("message", {})
         if (
             not authorized(msg, self.owner)
@@ -168,57 +167,18 @@ class Bot:
         if action == "devices":
             self.progress(msg, "🔍 Sedang memindai jaringan lokal, mohon tunggu...")
             return request("devices")
-        nonce = secrets.token_hex(16)
-        choices = [
-            dict(text="Jalankan", callback_data="yes:" + nonce),
-            dict(text="Batal", callback_data="no:" + nonce),
-        ]
-        warning = (
-            "Periksa transfer dan antrean cetak dahulu. Layanan yang berhenti juga akan dimulai."
-            if action == "restartservices"
-            else "Batas ruang, cache dan perlindungan data tetap berlaku."
-        )
-        sent = self.api(
-            "sendMessage",
-            chat_id=self.owner,
-            text=f"{MENU[action]}?\n{warning}\nKonfirmasi dalam 60 detik.",
-            reply_markup=json.dumps(dict(inline_keyboard=[choices])),
-        )
-        self.pending = (nonce, action, sent["message_id"], time.monotonic() + 60)
+        if action == "clean":
+            self.progress(msg, "🧹 Menjalankan REFRESH...")
+            return request("clean")
+        if action == "restartservices":
+            self.progress(msg, "🔄 Memulai ulang Samba dan CUPS...")
+            return request("restartservices")
 
     def progress(self, msg, text):
         params = dict(chat_id=self.owner, text=text)
         if msg.get("message_id"):
             params["reply_to_message_id"] = msg["message_id"]
         self.api("sendMessage", **params)
-
-    def confirm(self, query):
-        msg = query.get("message", {})
-        sender = query.get("from", {})
-        chat = msg.get("chat", {})
-        if (
-            sender.get("id") != self.owner
-            or sender.get("is_bot")
-            or chat.get("type") != "private"
-            or chat.get("id") != self.owner
-            or not self.pending
-        ):
-            return
-        nonce, action, mid, expires = self.pending
-        data = query.get("data")
-        if msg.get("message_id") != mid or data not in ("yes:" + nonce, "no:" + nonce):
-            return
-        self.pending = None
-        expired = time.monotonic() >= expires
-        self.api(
-            "answerCallbackQuery",
-            callback_query_id=query["id"],
-            text="Kedaluwarsa" if expired else "Diterima",
-        )
-        if expired or data != "yes:" + nonce:
-            return "Kedaluwarsa." if expired else "Dibatalkan."
-        return request(action)
-
 
 def telegram(token, method, **params):
     req = urllib.request.Request(
@@ -265,7 +225,7 @@ def poll(api, owner):
                 timeout=30 if ready else 0,
                 offset=offset,
                 limit=10,
-                allowed_updates='["message","callback_query"]',
+                allowed_updates='["message"]',
             )
         except OSError:
             time.sleep(delay)
