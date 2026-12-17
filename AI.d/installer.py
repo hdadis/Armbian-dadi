@@ -29,6 +29,7 @@ import cctv
 import localdns
 import apt_policy
 import drives
+import adguard_filters
 
 sys.path.pop(0)
 
@@ -40,7 +41,7 @@ PACKAGES = {
     "base": "curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg",
     "drive": "util-linux ntfs-3g udev kmod",
     "unbound": "unbound dnsutils ca-certificates",
-    "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils",
+    "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils nginx curl",
     "samba": "samba smbclient",
     "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
     "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
@@ -68,6 +69,7 @@ PORTS = {
     6800: "Aria2",
     6880: "AriaNg",
     8085: "NES",
+    8181: "AdGuard local filter",
     8282: "Web",
     9100: "JetDirect",
     8080: "Shinobi",
@@ -410,7 +412,8 @@ def drive(plan, uuid, user=None):
     plan.checks.append(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
 
 
-def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False):
+def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False,
+               combined=False):
     import yaml
 
     cfg = yaml.safe_load(raw)
@@ -431,7 +434,9 @@ def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False
     target = capacity.profile().adguard_mib * capacity.MIB
     if dns.get("cache_size") is None or (reduce_cache and dns["cache_size"] > target):
         dns["cache_size"] = target
-    if lists:
+    if combined:
+        adguard_filters.configure(cfg)
+    if lists and not combined:
         if any(
             "gabungan_stabil.txt" in f.get("url", "") for f in cfg.get("filters", [])
         ):
@@ -712,6 +717,7 @@ def modules(plan, args, names, busy):
                     getattr(args, "exceptions", False),
                     hosts,
                     getattr(args, "reduce_cache", False),
+                    combined=getattr(args, "combined_filters", False),
                 ),
                 replace=True,
             )
