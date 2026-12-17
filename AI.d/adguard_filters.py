@@ -1,5 +1,7 @@
 """Managed local AdGuard filter; retain last good file on any failed build."""
 
+import ipaddress
+import json
 import os
 from pathlib import Path
 import shutil
@@ -152,6 +154,31 @@ def build(out=OUT, sources=SOURCES, rules=None, force=False):
         os.replace(result, out)
     print("Gabungan filter siap:", count, "aturan unik", flush=True)
     return True
+
+
+def lease_plan(app, plan, args, raw):
+    """Explicit opt-in, matching LAN only; never replace existing leases or enable DHCP."""
+    if not getattr(args, "dhcp_leases", False):
+        return
+    import yaml
+
+    cfg = yaml.safe_load(raw)
+    app.need(not cfg.get("dhcp", {}).get("enabled"), "Nonaktifkan DHCP dahulu")
+    template = Path(__file__).with_name("adguard-leases.json").read_bytes()
+    wanted = json.loads(template)
+    app.need(bool(args.subnet), "Subnet LAN tidak terdeteksi")
+    net = ipaddress.ip_network(args.subnet)
+    app.need(all(ipaddress.ip_address(row["ip"]) in net for row in wanted["leases"]),
+             "Reservasi DHCP asli tidak cocok dengan subnet LAN")
+    dest = app.AGH.parent / "data" / "leases.json"
+    old = app.current(dest)
+    if old is not None:
+        previous = json.loads(old)
+        if previous == wanted:
+            return
+        app.need(previous.get("version") == 1 and previous.get("leases") == [],
+                 "Lease DHCP lama tidak kosong; tidak ditimpa")
+    plan.add(dest, template, 0o600, replace=old is not None)
 
 
 def install(app):
