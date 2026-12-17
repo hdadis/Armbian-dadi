@@ -1,6 +1,7 @@
 """One private-chat bot. The parser returns named actions, never shell text."""
 
 import json
+import html
 import os
 from pathlib import Path
 import re
@@ -89,10 +90,11 @@ def status():
     hours, seconds = divmod(seconds, 3600)
     minutes, seconds = divmod(seconds, 60)
     return (
-        f"Uptime {days} hari {hours:02}:{minutes:02}:{seconds:02}\n"
-        f"Suhu {temp} · load {os.getloadavg()[0]:.2f}\n"
-        f"RAM {(total-avail)/total:.1%} ({total-avail}/{total} MiB)\n"
-        f"Disk / {disk.used/disk.total:.1%} ({disk.free/2**30:.1f} GiB bebas)"
+        "📊 Armbian Status\n\n"
+        f"⏱ Uptime: {days}d {hours}h {minutes}m {seconds}s\n"
+        f"🌡 Suhu CPU: {temp}\n"
+        f"🧠 RAM: {(total-avail)/total:.1%} ({total-avail}MB / {total}MB)\n"
+        f"💾 Disk: {disk.used/disk.total:.1%} ({disk.free/2**30:.1f}GB Free)"
     )
 
 
@@ -108,14 +110,20 @@ def ip_info():
             raise ValueError
         connection = data["connection"]
         public = (
-            f"{data['ip']}\nNegara {data['country']} ({data['country_code']})\n"
-            f"Wilayah {data['region']} ({data.get('region_code','-')}) · {data['city']}\n"
-            f"Zona waktu {data['timezone']['id']}\nISP {connection['isp']}\n"
-            f"AS{connection['asn']} {connection.get('org','')}"
+            "==== IP Detail Information ====\n"
+            f"Country Name : {data['country']}\n"
+            f"Country Code : {data['country_code']}\n"
+            f"Region       : {data.get('region_code','-')}\n"
+            f"Region Name  : {data['region']}\n"
+            f"City         : {data['city']}\n"
+            f"Timezone     : {data['timezone']['id']}\n"
+            f"ISP          : {connection['isp']}\n"
+            f"AS           : AS{connection['asn']} {connection.get('org','')}\n"
+            f"IP Address   : {data['ip']}"
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         public = "tidak tersedia"
-    return f"Lokal {private}\nPublik {public}"
+    return f"{public}\nIP Lokal     : {private}"
 
 
 def request(action):
@@ -155,8 +163,10 @@ class Bot:
         if action == "status":
             return status()
         if action == "ipaddress":
+            self.progress(msg, "⏳ Sedang mengambil data IP...")
             return ip_info()
         if action == "devices":
+            self.progress(msg, "🔎 Sedang membaca data perangkat lokal...")
             return request("devices")
         nonce = secrets.token_hex(16)
         choices = [
@@ -175,6 +185,12 @@ class Bot:
             reply_markup=json.dumps(dict(inline_keyboard=[choices])),
         )
         self.pending = (nonce, action, sent["message_id"], time.monotonic() + 60)
+
+    def progress(self, msg, text):
+        params = dict(chat_id=self.owner, text=text)
+        if msg.get("message_id"):
+            params["reply_to_message_id"] = msg["message_id"]
+        self.api("sendMessage", **params)
 
     def confirm(self, query):
         msg = query.get("message", {})
@@ -266,7 +282,12 @@ def poll(api, owner):
             except Exception:
                 reply = "Operasi gagal. Periksa layanan dan dependensi lokal."
             if reply:
-                api("sendMessage", chat_id=owner, text=reply[:3900])
+                if reply.startswith(("==== IP Detail Information", "==== Connected Devices")):
+                    api("sendMessage", chat_id=owner,
+                        text="<pre>" + html.escape(reply[:3500]) + "</pre>",
+                        parse_mode="HTML")
+                else:
+                    api("sendMessage", chat_id=owner, text=reply[:3900])
 
 
 CGROUP = Path("/sys/fs/cgroup")
