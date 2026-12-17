@@ -299,6 +299,7 @@ def stage_adguard(app, args, folder):
         )
         plan = app.Plan()
         plan.add(app.AGH, body, 0o600)
+        app.adguard_filters.lease_plan(app, plan, args, body)
         plan.checks.append(
             [
                 str(binary),
@@ -360,6 +361,7 @@ def stage_adguard(app, args, folder):
                 combined=True,
             )
             == old
+            and not getattr(args, "dhcp_leases", False)
         ):
             app.localdns.verify_adguard(app)
             print("Konfigurasi DNS sudah sesuai")
