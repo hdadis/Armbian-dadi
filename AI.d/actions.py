@@ -29,6 +29,103 @@ SOURCES = (
 )
 
 
+CUSTOM_DEVICES = {
+    "192.168.18.1": "Iconnet Router",
+    "c0:e3:fb:1a:e5:7f": "Iconnet",
+    "74:51:ba:0f:2e:e1": "Armbian",
+    "fc:9d:05:38:0a:2e": "MSI Mini PC",
+    "78:53:33:43:29:dc": "Xiaomi TV",
+    "58:20:71:ec:8a:28": "Samsung Dadi",
+    "c8:90:8a:71:ce:eb": "Samsung Ika",
+    "e8:a7:2f:0a:03:3e": "XBOX",
+    "7c:70:db:2b:35:b3": "Dell Ika",
+    "4c:bb:6f:5b:64:bc": "Infinix Ayel",
+    "ac:a7:f1:33:3c:4e": "TAPO Living Room",
+    "f0:a7:31:36:78:db": "TAPO Kitchen",
+    "30:de:4b:a8:4d:44": "TAPO Kamar Ayel",
+    "30:de:4b:a8:55:5f": "TAPO Parkir",
+    "98:25:4a:cc:15:07": "TAPO Vaccum",
+    "30:de:4b:81:67:95": "TAPO Fish",
+    "38:2c:e5:0e:52:f5": "Plug HawHaw",
+    "8c:87:d0:19:e9:7d": "Makan Sula",
+    "3c:97:0e:e8:b6:7a": "ZimaOS",
+    "00:15:18:01:81:31": "HG680P / STB",
+    "cc:4d:75:96:b3:b8": "Air Purifier",
+    "9c:6b:00:15:1e:2f": "PC",
+    "58:85:e9:71:05:cf": "Realme Dadi",
+    "94:83:c4:2c:ae:7c": "GL-MT3000",
+    "44:46:87:80:6c:b1": "Realme Ika",
+    "d8:5d:e2:e6:c6:d1": "Laptop Ika",
+    "40:f0:2f:d5:f8:81": "Laptop Lenovo",
+    "30:8d:99:15:09:0e": "Laptop Hp",
+    "d0:03:df:11:7a:b5": "Tv Samsung",
+    "74:23:44:e4:6e:86": "MI 5",
+    "10:27:f5:44:60:c0": "TP-LINK USB",
+    "c4:23:60:99:fb:5b": "Asus Dadi",
+    "ca:6d:02:81:16:c7": "CasaOS",
+    "50:e4:78:07:4a:10": "Xiaomi TV 2",
+    "e0:51:d8:18:ce:f8": "Mini PC",
+    "10:2c:6b:7b:77:90": "AKARI AX512",
+    "48:88:ca:69:3d:b2": "Lenovo K450",
+    "50:0f:f5:90:7e:a8": "Tenda",
+}
+
+
+def scan_devices():
+    """One bounded ARP scan on the directly connected private LAN."""
+    try:
+        links = json.loads(sp.check_output(
+            ["/usr/sbin/ip", "-j", "-4", "addr", "show"], text=True, timeout=5))
+        routes = json.loads(sp.check_output(
+            ["/usr/sbin/ip", "-j", "-4", "route", "show", "default"], text=True, timeout=5))
+        choices = []
+        for link in links:
+            name = link["ifname"]
+            if (link.get("link_type") != "ether" or "UP" not in link.get("flags", [])
+                    or link.get("operstate") == "DOWN"
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+                    or re.match(r"^(docker|veth|br-|virbr|tailscale|tun|tap|wg|zt)", name)):
+                continue
+            for row in link["addr_info"]:
+                if row.get("scope") != "global":
+                    continue
+                address = ipaddress.IPv4Interface(f"{row['local']}/{row['prefixlen']}")
+                net = address.network
+                if net.num_addresses > 1024 or not any(net.subnet_of(ipaddress.IPv4Network(n))
+                        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+                    continue
+                metric = min((int(route.get("metric", 0)) for route in routes
+                              if route.get("dev") == name), default=2**32)
+                choices.append((metric, name, str(net)))
+        if not choices:
+            return None
+        _, interface, network = min(choices)
+        output = sp.check_output(
+            ["/usr/sbin/arp-scan", "--interface=" + interface, "--retry=2", network],
+            text=True, timeout=45, stderr=sp.DEVNULL)
+        devices = {}
+        for line in output.splitlines():
+            fields = line.split(None, 2)
+            if len(fields) < 2:
+                continue
+            try:
+                ip = ipaddress.IPv4Address(fields[0])
+            except ValueError:
+                continue
+            mac = fields[1].lower()
+            if ip not in ipaddress.IPv4Network(network) or not re.fullmatch(
+                    r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                continue
+            vendor = fields[2][:80] if len(fields) > 2 else "Tidak dikenal"
+            devices[ip] = (CUSTOM_DEVICES.get(mac, CUSTOM_DEVICES.get(str(ip), vendor)), mac)
+        lines = ["==== Connected Devices ====", f"Perangkat terdeteksi: {len(devices)}", ""]
+        for ip, (name, mac) in sorted(devices.items()):
+            lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
+        return "\n".join(lines)
+    except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
+        return None
+
+
 def records(path):
     if path.name == "arp":
         with path.open() as arp:
@@ -89,7 +186,8 @@ def leases():
     ]
     for ip in sorted(devices, key=lambda a: (a.version, int(a))):
         name, mac = devices[ip]
-        lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", ""))
+        name = CUSTOM_DEVICES.get(mac, CUSTOM_DEVICES.get(str(ip), name))
+        lines.extend((f"Nama : {name}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
     return "\n".join(lines)
 
 
@@ -97,7 +195,8 @@ def perform(action):
     if action not in CHOICES:
         raise ValueError
     if action == "devices":
-        return leases()
+        scanned = scan_devices()
+        return scanned if scanned is not None else leases()
     try:
         if action == "clean":
             return refresh.manual()
