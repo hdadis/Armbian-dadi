@@ -728,6 +728,7 @@ def checked(path, sha):
 
 def unbound_plan(plan, busy):
     dest = localdns.FRAGMENT
+    control = dest.with_name("all-ai-control.conf")
     localdns.check_unbound(busy)
     for p in dest.parent.parent.glob("**/*.conf"):
         if p != dest:
@@ -737,6 +738,13 @@ def unbound_plan(plan, busy):
                 ),
                 f"Konflik: {p}",
             )
+    # Explicit IPv4 loopback overrides the implicit IPv4/IPv6 control defaults.
+    # Keep user-owned remote-control overrides rather than silently replacing them.
+    for p in dest.parent.parent.glob("**/*.conf"):
+        if p != control:
+            need(not re.search(r"(?m)^\s*control-interface\s*:", p.read_text()),
+                 f"Konfigurasi kontrol Unbound kustom: {p}")
+    plan.add(control, (HERE / "unbound-control.conf").read_bytes())
     template = (HERE / "unbound.conf").read_bytes()
     plan.managed(
         dest,
@@ -1008,6 +1016,7 @@ def modules(plan, args, names, busy):
                 digest((HERE / "monitor-format-v1.txt").read_bytes()),
                 digest((HERE / "monitor-confirm-v1.txt").read_bytes()),
                 digest((HERE / "monitor-direct-v1.txt").read_bytes()),
+                digest((HERE / "monitor-clean-dns-v1.txt").read_bytes()),
             ),
         )
         plan.managed(
@@ -1021,7 +1030,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-vendor-v1.txt").read_bytes()),
                    digest((HERE / "actions-brand-v1.txt").read_bytes()),
                    digest((HERE / "actions-lan-v1.txt").read_bytes()),
-                   digest((HERE / "actions-short-brand-v1.txt").read_bytes())),
+                   digest((HERE / "actions-short-brand-v1.txt").read_bytes()),
+                   digest((HERE / "actions-dns-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
@@ -1038,8 +1048,9 @@ def modules(plan, args, names, busy):
         ):
             if current(path) is not None:
                 plan.managed(path, None, prior=(prior,))
-        for filename in ["ai-actions.service", "ai-actions.path"]:
-            plan.add(SYSTEM + filename, (HERE / filename).read_bytes())
+        plan.managed(SYSTEM + "ai-actions.service", (HERE / "ai-actions.service").read_bytes(),
+                     prior=(digest((HERE / "ai-actions-timeout-v1.txt").read_bytes()),))
+        plan.add(SYSTEM + "ai-actions.path", (HERE / "ai-actions.path").read_bytes())
         unit(
             plan,
             "ai-monitor",
@@ -1531,6 +1542,7 @@ def refresh_files(plan):
             digest((HERE / "refresh-oui-v1.txt").read_bytes()),
             digest((HERE / "refresh-health-v1.txt").read_bytes()),
             digest((HERE / "refresh-full-v1.txt").read_bytes()),
+            digest((HERE / "refresh-clean-dns-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
