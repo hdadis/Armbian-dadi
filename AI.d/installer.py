@@ -794,12 +794,19 @@ def modules(plan, args, names, busy):
         )
         plan.checks.append(["testparm", "-s", "--section-name=External-AI"])
     if "moc" in names:
-        plan.add("/usr/local/share/all-ai/alsa.conf", (HERE / "alsa.conf").read_bytes())
+        plan.managed(
+            "/usr/local/share/all-ai/alsa.conf",
+            (HERE / "alsa.conf").read_bytes(),
+            prior=("353d5a8901536a5d0a0588ea229d117b5c137919fd68c9f60a9ca9639876e4be",),
+        )
         plan.managed(
             "/usr/local/bin/moc432",
             (HERE / "moc432").read_bytes(),
             0o755,
-            ("6ef14025375a173b9c40b774742f5767193b9ec6a9c46f1abb4e18580f71d592",),
+            (
+                "6ef14025375a173b9c40b774742f5767193b9ec6a9c46f1abb4e18580f71d592",
+                "f884deea488713288d24d15fd9d1285262a8e2c7940343bdb33cff3a532dd040",
+            ),
         )
         if not os.path.lexists("/usr/local/bin/mocp"):
             plan.add(
