@@ -545,6 +545,12 @@ def verified_storage(app, args, name):
     print("Media", disk.uuid, fs)
 
 
+def grant_audio(app, name):
+    user = app.account(name)
+    if "audio" not in app.capture("id", "-nG", user).split():
+        app.run("usermod", "-a", "-G", "audio", user)
+
+
 def stage(app, args, name, folder):
     if name == "base":
         return
@@ -627,6 +633,7 @@ def stage(app, args, name, folder):
             )
         ensure(app, "smbd", bool(tx), reload=True)
     if name == "moc":
+        grant_audio(app, args.user)
         print(
             "Masuk ulang ke sesi audio. Jalankan moc432. Pemutar bawaan tetap di /usr/bin/mocp."
         )
