@@ -721,6 +721,7 @@ def modules(plan, args, names, busy):
                 ),
                 replace=True,
             )
+            adguard_filters.lease_plan(sys.modules[__name__], plan, args, raw)
             plan.checks.append(
                 [
                     str(AGH.parent / "AdGuardHome"),
@@ -1473,12 +1474,16 @@ def main():
     cli.add_argument("--saned-lan", help="CIDR lokal untuk akses scanner")
     cli.add_argument("--sources", action="store_true")
     cli.add_argument("--blocklists", action="store_true")
+    cli.add_argument("--dhcp-leases", action="store_true",
+                     help="Impor 29 reservasi DHCP asli secara opsional, tanpa mengaktifkan DHCP")
     cli.add_argument(
         "--exceptions",
         action="store_true",
         help="Tambahkan pengecualian domain asli ke AdGuard",
     )
     args = cli.parse_args()
+    need(not args.dhcp_leases or (args.install and (not args.modules or "adguard" in args.modules)),
+         "--dhcp-leases hanya untuk --install adguard")
     need(not args.lpadmin or args.install, "Gunakan --install printer untuk --lpadmin")
     need(
         not args.sshfs or args.install,
