@@ -1003,12 +1003,14 @@ def modules(plan, args, names, busy):
                 "7f8bfeeaac358c5db0ff4f647299c7bb6c045df94b180871f6e0ca1c4613af18",
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
+                digest((HERE / "monitor-legacy.txt").read_bytes()),
             ),
         )
         plan.managed(
             monitor.parent / "actions.py",
             (HERE / "actions.py").read_bytes(),
-            prior=("1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",),
+            prior=("1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",
+                   digest((HERE / "actions-legacy.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
