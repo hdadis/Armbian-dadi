@@ -229,9 +229,10 @@ def cache_large(limit):
 
 
 def clean(cfg, free, points, dry, notes):
+    import emmc_guard
     if not cfg["autoclean"] or free >= cfg["min_free_mib"]:
         return
-    if not local_path(CACHE, points, True) or not CACHE.is_dir():
+    if not emmc_guard.safe_tree(CACHE) or not emmc_guard.safe_tree(INDEX):
         notes.append("Cache APT bukan direktori lokal aman")
         return
     if not cache_large(cfg["min_cache_mib"]):
@@ -253,6 +254,7 @@ def clean(cfg, free, points, dry, notes):
     opts = [
         "-o",
         f"Dir::Cache::archives={CACHE}",
+        "-o", f"Dir::State::lists={INDEX}",
         "-o",
         "Dir::Cache::pkgcache=",
         "-o",
@@ -264,7 +266,7 @@ def clean(cfg, free, points, dry, notes):
         return
     if dry:
         notes.append("Rencana autoclean paket usang")
-    elif local_path(CACHE, mounts(), True):
+    elif emmc_guard.safe_tree(CACHE) and emmc_guard.safe_tree(INDEX):
         cmd("apt-get", *opts, timeout=75)
         notes.append("Autoclean paket usang selesai")
 
@@ -543,7 +545,11 @@ RULE = Path("/usr/local/share/all-ai/refresh.logrotate")
 
 
 def rotate(points, dry, notes):
-    # Never run global policies, rotate only a bounded, root-owned action log.
+    # Only eMMC: /var/log on ZRAM or external storage is left untouched.
+    import emmc_guard
+    if not emmc_guard.safe(LOGDIR, tree=True) or not emmc_guard.safe(RULE):
+        notes.append("Log ALL-AI dilewati: bukan eMMC terverifikasi")
+        return
     logpoints = points
     if telemetry.zram_log():
         disk = os.statvfs("/var/log")
@@ -655,6 +661,10 @@ def update_oui(dry, notes, alerts):
         return
     now = time.time()
     try:
+        import emmc_guard
+        if not all(emmc_guard.safe(p) for p in (OUI, OUI.parent, OUI_ATTEMPT)):
+            alerts.append("Database Brand dilewati: bukan eMMC terverifikasi")
+            return
         for path in (OUI, OUI.parent, OUI_ATTEMPT.parent):
             attrs = path.stat()
             if path.resolve() != path or attrs.st_uid or attrs.st_mode & 0o022:
