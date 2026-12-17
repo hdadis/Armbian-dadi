@@ -194,6 +194,25 @@ def migrate(app, plan):
     plan.checks.append(["systemd-analyze", "verify", str(path)])
 
 
+def startup_guard(app, plan):
+    # Ordering alone is not a requirement. Block vendor startup when guard fails
+    # or its mount condition was skipped. Never restart an existing process.
+    body = """[Unit]
+Requires=ai-cctv.service
+After=ai-cctv.service
+
+[Service]
+ExecStartPre=/usr/bin/mountpoint -q /mnt/External
+ExecStartPre=/usr/bin/mountpoint -q /home/Shinobi/videos
+ExecStartPre=/usr/bin/test /home/Shinobi/videos -ef /mnt/External/Shinobi/videos
+"""
+    for name in ("pm2-root.service", "shinobi.service"):
+        if any((Path(folder) / name).is_file()
+               for folder in (app.SYSTEM, "/lib/systemd/system", "/usr/lib/systemd/system")):
+            plan.add(Path(app.SYSTEM) / (name + ".d") / "50-all-ai-cctv.conf", body)
+            plan.checks.append(["systemd-analyze", "verify", name])
+
+
 def setup(app, uuid, approved=None, test=False):
     validate_config()
     plan = app.Plan()
@@ -213,6 +232,7 @@ def setup(app, uuid, approved=None, test=False):
             prior=("ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",),
         )
         plan.add(path, unit("trusted" if dynamic else uuid, test))
+    startup_guard(app, plan)
     plan.checks.append(["systemd-analyze", "verify", path])
     if TARGET.is_mount():
         require(Path(path).is_file(), "Mount rekaman lain dipertahankan")
