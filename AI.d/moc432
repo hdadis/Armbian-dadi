@@ -13,4 +13,4 @@ umask 077
 dir="$HOME/.moc"
 if [[ ! -d "$dir" && -d "$HOME/.moc432" ]]; then dir="$HOME/.moc432"; fi
 mkdir -p "$dir"
-exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 "$@"
+exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 -O ALSAMixer1=Master -O ALSAMixer2=Master "$@"
