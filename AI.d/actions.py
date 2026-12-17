@@ -144,7 +144,12 @@ def scan_devices():
         choices = []
         for link in links:
             name = link["ifname"]
-            if (link.get("link_type") != "ether" or "UP" not in link.get("flags", [])
+            flags = set(link.get("flags", []))
+            # ip -j -4 addr can omit link_type on older iproute2.
+            ethernet = link.get("link_type") == "ether" or (
+                link.get("link_type") is None and "BROADCAST" in flags
+                and not flags.intersection({"LOOPBACK", "POINTOPOINT", "NOARP"}))
+            if (not ethernet or "UP" not in flags
                     or link.get("operstate") == "DOWN"
                     or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
                     or re.match(r"^(docker|veth|br-|virbr|tailscale|tun|tap|wg|zt)", name)):
