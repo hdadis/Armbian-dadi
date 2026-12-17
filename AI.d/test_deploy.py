@@ -148,6 +148,24 @@ class Guided(unittest.TestCase):
         self.assertIn("@@||mtalk.google.com^$important", parsed["user_rules"])
         self.assertEqual(parsed["filtering"]["filters_update_interval"], 72)
 
+    def test_moc_audio_group(self):
+        fake = Mock()
+        fake.account.return_value = "alice"
+        fake.capture.return_value = "alice"
+        d.grant_audio(fake, "alice")
+        fake.run.assert_called_once_with("usermod", "-a", "-G", "audio", "alice")
+        fake.run.reset_mock()
+        fake.capture.return_value = "alice audio"
+        d.grant_audio(fake, "alice")
+        fake.run.assert_not_called()
+
+    def test_moc_mixer_configuration(self):
+        folder = Path(app.__file__).parent
+        self.assertIn("ctl.ai432", (folder / "alsa.conf").read_text())
+        wrapper = (folder / "moc432").read_text()
+        self.assertIn("-O ALSADevice=ai432", wrapper)
+        self.assertIn("-O ALSAMixer1=Master -O ALSAMixer2=Master", wrapper)
+
     def test_no_arbitrary_sshfs(self):
         for remote in [
             "root@server:/files",
