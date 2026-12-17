@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin
-(( EUID != 0 )) || { echo "Gunakan akun pengguna biasa"; exit 1; }
+if (( EUID == 0 )); then
+    [[ $# -gt 0 && "$1" != rpc ]] || exit 1
+    cd /
+    user=$(/usr/bin/python3 -I -c '
+import json, os, pwd, stat
+p = "/etc/all-ai/profile.json"
+s = os.lstat(p)
+assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and stat.S_IMODE(s.st_mode) == 0o600
+u = pwd.getpwnam(json.load(open(p))["user"])
+assert 1000 <= u.pw_uid < 65534
+print(u.pw_name)
+')
+    exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$(getent passwd "$user" | cut -d: -f6)" USER="$user" LOGNAME="$user" /usr/local/bin/ai-download "$@"
+fi
 umask 077
 dest=/mnt/External/Downloads/IDM
 cd -P -- "$dest"
@@ -66,8 +79,9 @@ flock -n 9 || { echo "Unduhan manual lain masih aktif"; exit 1; }
 case "$1" in
     file) exec aria2c --no-conf "${aria_limits[@]}" --dir=. --allow-overwrite=false -- "$2" ;;
     video) args=() ;;
-    mp3|m4a) args=(-x --audio-format "$1") ;;
+    mp3) args=(-x --audio-format mp3) ;;
+    m4a) args=(-f "bestaudio[ext=m4a]/bestaudio") ;;
     *) exit 2 ;;
 esac
-exec nice -n 10 yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
+exec nice -n 10 /usr/local/bin/yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
     --paths home:. --paths temp:. "${args[@]}" -- "$2"
