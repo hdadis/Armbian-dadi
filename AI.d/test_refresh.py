@@ -130,6 +130,23 @@ class Maintenance(unittest.TestCase):
             self.assertIn("Respons OK AdGuardHome", notes)
             self.assertIn("@192.168.18.20", cmd.call_args.args)
 
+    def test_full_dry_run_never_cleans(self):
+        import storage_policy as policy
+        notes, alerts = [], []
+        with patch.object(policy, "finish_apt") as apt, patch.object(
+            policy, "clean_node_cache"
+        ) as node:
+            policy.full_cleanup(True, notes, alerts)
+            apt.assert_not_called()
+            node.assert_not_called()
+        self.assertTrue(notes)
+        self.assertFalse(alerts)
+
+    def test_full_calendar(self):
+        timer = Path(r.__file__).with_name("ai-full-clean.timer").read_text()
+        self.assertIn("OnCalendar=*-*-* 02:31:00 Asia/Jakarta", timer)
+        self.assertIn("Persistent=false", timer)
+
     def test_dns_failure_read_only(self):
         self.cfg["recover"] = {"unbound"}
         alerts = []
