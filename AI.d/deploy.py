@@ -432,6 +432,19 @@ def stage_tailscale(app, args=None):
     )
 
 
+def verify_bot_identity(app):
+    """The privileged worker must resolve the actual non-root DynamicUser."""
+    entry = app.capture("getent", "passwd", "ai-monitor", optional=True).split(":")
+    app.need(len(entry) == 7 and entry[0] == "ai-monitor"
+             and entry[2].isdigit() and int(entry[2]) > 0,
+             "DynamicUser ai-monitor tidak dikenali; periksa libnss-systemd dan NSS passwd")
+    runtime = Path("/run/ai-monitor")
+    app.need(runtime.resolve() == runtime and runtime.is_dir()
+             and runtime.stat().st_uid == int(entry[2])
+             and runtime.stat().st_mode & 0o777 == 0o700,
+             "Identitas atau izin runtime ai-monitor tidak sesuai")
+
+
 def switch_bot(app, changed, approved=None):
     old = "armbianbot.service"
     new = "ai-monitor.service"
@@ -462,6 +475,7 @@ def switch_bot(app, changed, approved=None):
                     and ready.read_text() == pid
                     and pid != "0"
                 ):
+                    verify_bot_identity(app)
                     return
             time.sleep(2)
         raise ValueError("Bot belum siap. Periksa token dan koneksi Telegram.")
