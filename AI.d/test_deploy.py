@@ -609,6 +609,7 @@ class OwnerBot(unittest.TestCase):
             "clean\n",
             "status;id",
             "restartservices nginx",
+            "restartdns",
             "run status",
             "status@other",
         ]:
@@ -849,10 +850,12 @@ class OwnerBot(unittest.TestCase):
         ) as inspect, patch.object(
             refresh, "publish"
         ) as publish:
-            with patch.object(bot, "request", side_effect=actions.perform):
-                self.assertEqual(
-                    self.bot.receive(self.msg("/clean")), refresh.manual()
-                )
+            with patch.object(bot, "request", side_effect=actions.perform), patch.object(
+                actions, "restart_dns", return_value="Respons DNS OK"
+            ) as dns:
+                report = self.bot.receive(self.msg("/clean"))
+                self.assertEqual(report, refresh.manual() + "\n\nRestart DNS:\nRespons DNS OK")
+                dns.assert_called_once_with()
             refresh.manual(True)
             refresh.scheduled()
             with refresh.exclusive():
@@ -863,6 +866,25 @@ class OwnerBot(unittest.TestCase):
                 [call(cfg, False), call(cfg, False), call(cfg, True), call(cfg, False)],
             )
             publish.assert_called_once_with(cfg, [])
+
+    def test_dns_restart_order(self):
+        with patch.object(refresh, "cmd", side_effect=["", "active", "", "active"]) as cmd, patch.object(
+            refresh, "probe", return_value=True
+        ), patch.object(refresh, "dns_ports", return_value={"AdGuardHome": ["192.168.18.20"]}):
+            self.assertIn("Respons DNS OK", actions.restart_dns())
+            self.assertEqual(cmd.call_args_list, [
+                call("systemctl", "restart", "unbound", timeout=30),
+                call("systemctl", "is-active", "unbound", timeout=5),
+                call("systemctl", "restart", "AdGuardHome", timeout=30),
+                call("systemctl", "is-active", "AdGuardHome", timeout=5),
+            ])
+
+    def test_dns_restart_stops_on_unhealthy_upstream(self):
+        with patch.object(refresh, "cmd", side_effect=["", "active"]) as cmd, patch.object(
+            refresh, "probe", return_value=False
+        ), patch.object(actions.time, "sleep"):
+            self.assertIn("AdGuardHome tidak direstart", actions.restart_dns())
+            self.assertEqual(cmd.call_count, 2)
 
     def test_restart_independent(self):
         with patch.object(refresh, "exclusive"), patch.object(
