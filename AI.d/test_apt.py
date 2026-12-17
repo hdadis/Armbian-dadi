@@ -2,7 +2,10 @@
 
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
+import shlex
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -43,6 +46,42 @@ def metadata(name, version):
 
 
 class Policy(unittest.TestCase):
+    def test_guard_noexec_and_protocol_v2(self):
+        # Prefer a real noexec mount. The script also lacks execute bits on CI.
+        runtime = Path("/run/lock")
+        noexec = (
+            runtime.is_dir()
+            and os.access(runtime, os.W_OK | os.X_OK)
+            and os.statvfs(runtime).f_flag & os.ST_NOEXEC
+        )
+        with tempfile.TemporaryDirectory(
+            dir=runtime if noexec else None, prefix="apt test "
+        ) as folder, patch.object(policy, "RUNTIME", folder):
+            with policy.guard({"lib": ["1", "2"]}) as options:
+                command = options[1].removeprefix("DPkg::Pre-Install-Pkgs::=")
+                python, flags, script = shlex.split(command)
+                self.assertEqual((python, flags), ("/usr/bin/python3", "-IB"))
+                self.assertFalse(Path(script).stat().st_mode & 0o111)
+                self.assertIn(f"DPkg::Tools::Options::{python}::Version=2", options)
+                stream = "VERSION 2\noption=value\n\nlib 1 < 2 /cache/lib.deb\n"
+                for data, accepted in (
+                    (stream, True),
+                    (stream.replace("VERSION 2", "VERSION 1"), False),
+                    (stream.replace("< 2", "< 3"), False),
+                    (stream.replace("/cache/lib.deb", "**REMOVE**"), False),
+                ):
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", command],
+                        text=True,
+                        input=data,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(
+                        result.returncode, 0 if accepted else 1, result.stderr
+                    )
+            self.assertFalse(list(Path(folder).iterdir()))
+
     def test_protected_including_new_and_configure(self):
         for name in (
             "linux-image-current-meson64",

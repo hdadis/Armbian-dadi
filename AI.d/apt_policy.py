@@ -5,6 +5,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 
@@ -139,11 +140,13 @@ def guard(changes):
     with tempfile.TemporaryDirectory(prefix="all-ai-apt-", dir=RUNTIME) as folder:
         hook = Path(folder) / "check"
         hook.write_bytes(Path(__file__).with_name("apt_guard.py").read_bytes())
-        hook.chmod(0o700)
+        hook.chmod(0o600)
         (hook.parent / "expected").write_text(json.dumps(changes))
+        # /run can be noexec. APT looks up the protocol by the first command word.
+        python = "/usr/bin/python3"
         yield [
             "-o",
-            f"DPkg::Pre-Install-Pkgs::={hook}",
+            f"DPkg::Pre-Install-Pkgs::={python} -IB {shlex.quote(str(hook))}",
             "-o",
-            f"DPkg::Tools::Options::{hook}::Version=2",
+            f"DPkg::Tools::Options::{python}::Version=2",
         ]
