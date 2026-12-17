@@ -41,7 +41,7 @@ def apt_lock(path):
         os.close(fd)
 
 
-def finish_apt():
+def finish_apt(include_indices=True):
     """Call after successful installation or explicit full maintenance."""
     try:
         if not safe(ARCHIVES) or not safe(LISTS) or not safe(FRONTEND.parent):
@@ -53,14 +53,15 @@ def finish_apt():
             if any(p.is_file() and p.suffix == ".deb" for p in ARCHIVES.iterdir()):
                 sp.run(["apt-get", "-o", "Dir::Cache::archives=" + str(ARCHIVES),
                         "clean"], check=True, timeout=60)
-            for path in LISTS.iterdir():
+            for path in (LISTS.iterdir() if include_indices else ()):
                 if path.name == "lock":
                     continue
                 attr = path.lstat()
                 if (stat.S_ISREG(attr.st_mode) and attr.st_uid == 0
                         and attr.st_nlink == 1):
                     path.unlink()
-        return "Cache dan indeks APT diperiksa/dibersihkan; tanpa APT update."
+        return ("Cache dan indeks APT diperiksa/dibersihkan; tanpa APT update."
+                if include_indices else "Arsip APT diperiksa/dibersihkan; indeks dipertahankan.")
     except (OSError, ValueError, sp.SubprocessError) as exc:
         return "Pembersihan APT dilewati: " + type(exc).__name__
 
