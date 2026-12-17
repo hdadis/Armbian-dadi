@@ -551,6 +551,44 @@ def grant_audio(app, name):
         app.run("usermod", "-a", "-G", "audio", user)
 
 
+def cups_lan(app, path=Path("/etc/cups/cupsd.conf")):
+    """Use CUPS's own local-network policy, never --remote-any."""
+    ensure(app, "cups")
+    wanted = {"_remote_admin=1", "_share_printers=1", "_remote_any=0"}
+    if wanted <= set(app.capture("cupsctl").splitlines()):
+        app.run("cupsd", "-t")
+        return
+    app.trusted(path.parent)
+    original = app.current(path)
+    app.need(original is not None, "Konfigurasi CUPS tidak ditemukan")
+    attrs = path.stat()
+    app.need(attrs.st_uid == 0 and not os.listxattr(path),
+             "Tinjau kepemilikan atau ACL konfigurasi CUPS")
+    app.trusted(app.STATE)
+    app.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="cups-", dir=app.STATE))
+    app.atomic(backup / "cupsd.conf", original, 0o600)
+    print("Backup CUPS:", backup, flush=True)
+    try:
+        app.run("cupsctl", "--remote-admin", "--share-printers", "--no-remote-any")
+        app.run("cupsd", "-t")
+        app.run("systemctl", "restart", "cups")
+        app.need(active(app, "cups"), "CUPS belum aktif")
+        app.need(wanted <= set(app.capture("cupsctl").splitlines()),
+                 "Kebijakan akses lokal CUPS belum sesuai")
+    except BaseException:
+        app.atomic(path, original, attrs.st_mode & 0o7777, attrs.st_uid, attrs.st_gid)
+        app.run("cupsd", "-t")
+        app.run("systemctl", "restart", "cups")
+        raise
+
+
+def grant_lpadmin(app, name):
+    user = app.account(name)
+    if "lpadmin" not in app.capture("id", "-nG", user).split():
+        app.run("usermod", "-a", "-G", "lpadmin", user)
+
+
 def stage(app, args, name, folder):
     if name == "base":
         return
@@ -636,11 +674,8 @@ def stage(app, args, name, folder):
             "Masuk ulang ke sesi audio. Jalankan moc432. Pemutar bawaan tetap di /usr/bin/mocp."
         )
     if name == "printer":
-        if getattr(args, "lpadmin", False):
-            user = app.account(args.user)
-            if "lpadmin" not in app.capture("id", "-nG", user).split():
-                app.run("usermod", "-a", "-G", "lpadmin", user)
-        ensure(app, "cups")
+        cups_lan(app)
+        grant_lpadmin(app, args.user)
         ensure(app, "avahi-daemon")
         if args.saned_lan:
             ensure(app, "saned.socket")
