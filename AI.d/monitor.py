@@ -22,9 +22,8 @@ MENU = {
     "ipaddress": "IP",
     "status": "Status",
     "devices": "Devices",
-    "clean": "Pembersihan menyeluruh menggunakan REFRESH adaptif",
+    "clean": "REFRESH dan restart Unbound serta AdGuard Home",
     "restartservices": "Restart smbd dan cups",
-    "restartdns": "Restart Unbound dan AdGuard Home",
 }
 
 
@@ -169,14 +168,11 @@ class Bot:
             self.progress(msg, "🔍 Sedang memindai jaringan lokal, mohon tunggu...")
             return request("devices")
         if action == "clean":
-            self.progress(msg, "🧹 Menjalankan REFRESH...")
+            self.progress(msg, "🧹 Menjalankan REFRESH dan restart DNS...")
             return request("clean")
         if action == "restartservices":
             self.progress(msg, "🔄 Memulai ulang Samba dan CUPS...")
             return request("restartservices")
-        if action == "restartdns":
-            self.progress(msg, "🔄 Memulai ulang Unbound dan AdGuard Home...")
-            return request("restartdns")
 
     def progress(self, msg, text):
         params = dict(chat_id=self.owner, text=text)
