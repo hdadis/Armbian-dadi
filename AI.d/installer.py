@@ -49,7 +49,7 @@ PACKAGES = {
     "telegram": "python3 ca-certificates hostname libnss-systemd",
     "cloudflared": "cloudflared",
     "nes": "nginx",
-    "downloader": "aria2 yt-dlp ffmpeg",
+    "downloader": "aria2 ffmpeg curl ca-certificates",
     "ariang": "nginx",
     "speedtest": "speedtest",
     "tailscale": "tailscale",
@@ -1056,6 +1056,16 @@ LoadCredential=owner:/etc/all-ai/owner""",
         user = account(args.user)
         free_port(6800, busy, SYSTEM + "ai-aria2.service", "127.0.0.1", "aria2c")
         template = (HERE / "download").read_bytes()
+        legacy = (HERE / "download-legacy").read_bytes()
+        local_patch = legacy.replace(
+            b'(( EUID != 0 )) || { echo "Gunakan akun pengguna biasa"; exit 1; }',
+            ('if (( EUID == 0 )); then\n    [[ $# -gt 0 && "$1" != rpc ]] || exit 1\n'
+             '    cd /\n    exec /usr/sbin/runuser -u ' + user +
+             ' -- /usr/local/bin/ai-download "$@"\nfi').encode(),
+        ).replace(
+            b'    mp3|m4a) args=(-x --audio-format "$1") ;;',
+            b'    mp3) args=(-x --audio-format mp3) ;;\n    m4a) args=(-f "bestaudio[ext=m4a]/bestaudio") ;;',
+        )
         plan.managed(
             "/usr/local/bin/ai-download",
             capacity.profile().downloader(template),
@@ -1063,6 +1073,10 @@ LoadCredential=owner:/etc/all-ai/owner""",
             (
                 digest(template),
                 digest(capacity.SMALL.downloader(template)),
+                digest(legacy),
+                digest(capacity.SMALL.downloader(legacy)),
+                digest(local_patch),
+                digest(capacity.SMALL.downloader(local_patch)),
                 "57cf3e31e4a8fb660a79f9fdce61700c9bb07e00a28efb5e2a9c30eb042380b8",
                 "fffd482800f9e8e46b603afee90a479c19ec98cd2d3a263c7bdf19de68a95147",
                 "b3f5f321ec73936149d8ab947aaab9dcfaf246849cc886d1b7449ba591532735",
