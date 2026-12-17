@@ -1,6 +1,8 @@
 import argparse
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch, Mock
 
@@ -24,6 +26,17 @@ class Maintenance(unittest.TestCase):
         index = patch.object(r, "INDEX", self.dir)
         index.start()
         self.addCleanup(index.stop)
+
+    def test_isolated_entrypoint_imports(self):
+        # Reproduce systemd/CLI -IB without executing maintenance or setup.
+        for name in ("refresh.py", "adguard_clean.py", "actions.py"):
+            result = subprocess.run(
+                [sys.executable, "-IB", "-c",
+                 "import runpy,sys; runpy.run_path(sys.argv[1],run_name='import_probe')",
+                 str(app.HERE / name)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_strict_config(self):
         for bad in ["\nautoclean=yes", "\ncommand=echo", "\ninterval_hours=0"]:
