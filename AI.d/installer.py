@@ -1013,7 +1013,8 @@ def modules(plan, args, names, busy):
             prior=("1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",
                    digest((HERE / "actions-legacy.txt").read_bytes()),
                    digest((HERE / "actions-format-v1.txt").read_bytes()),
-                   digest((HERE / "actions-scan-v1.txt").read_bytes())),
+                   digest((HERE / "actions-scan-v1.txt").read_bytes()),
+                   digest((HERE / "actions-adguard-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
