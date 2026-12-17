@@ -604,9 +604,7 @@ def stage(app, args, name, folder):
             == "473a95edb87511849294ad3afeea11255ac01d2e82fe2082a5c393ae90430689"
         ):
             plan = app.Plan()
-            app.site(
-                plan, "ariang", "127.0.0.1", 6880, str(web.parent), app.listeners()
-            )
+            app.ariang_site(plan, args.bind, app.listeners())
             return bool(plan.commit())
         artifact(app, args, name, folder)
     if name == "cloudflared" and not app.credentials.legacy_tunnel(app):
