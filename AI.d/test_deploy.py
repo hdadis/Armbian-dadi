@@ -799,6 +799,7 @@ class OwnerBot(unittest.TestCase):
                 json.dumps(links), json.dumps(routes), "192.168.18.4 " + mac + " Vendor\n"]) as cmd:
             result = actions.perform("devices")
         self.assertIn("Nama : " + label, result)
+        self.assertIn("Merk : Vendor", result)
         self.assertIn("-----------------------", result)
         self.assertEqual(cmd.call_args.args[0][-1], "192.168.18.0/24")
         self.assertIn("arp-scan", app.packages({"telegram"}))
