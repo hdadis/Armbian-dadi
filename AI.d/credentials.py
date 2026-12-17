@@ -311,7 +311,7 @@ def collect(app, args, names):
         name = args.user or cfg.get("user") or os.environ.get("SUDO_USER")
         if not name or name == "root":
             name = (
-                input("Akun Linux biasa untuk audio, penyimpanan dan Samba > ").strip()
+                input("Akun Linux biasa untuk audio, printer, penyimpanan dan Samba > ").strip()
                 if tty
                 else ""
             )
@@ -323,7 +323,7 @@ def collect(app, args, names):
             save(app, plan)
         args.user = name
 
-    account_modules = {"samba", "downloader", "moc"}
+    account_modules = {"samba", "downloader", "moc", "printer"}
     if (
         args.user
         or args.saved_user
