@@ -134,6 +134,21 @@ def device_name(ip, mac, fallback, names):
             or fallback)
 
 
+def short_brand(vendor):
+    aliases = (
+        (r"\bhuawei\b", "Huawei"), (r"\bxiaomi\b", "Xiaomi"),
+        (r"\btp[ -]?link\b", "TP-Link"), (r"\bsamsung\b", "Samsung"),
+        (r"^apple\b", "Apple"), (r"\bmicro[ -]star\b|^msi\b", "MSI"),
+        (r"\basustek\b|^asus\b", "ASUS"), (r"\binfinix\b", "Infinix"),
+        (r"\boppo\b", "OPPO"), (r"\bvivo\b", "vivo"),
+        (r"\brealme\b", "realme"), (r"\blenovo\b", "Lenovo"),
+    )
+    for pattern, brand in aliases:
+        if re.search(pattern, vendor, re.I):
+            return brand
+    return vendor
+
+
 def scan_devices():
     """One bounded ARP scan on the directly connected private LAN."""
     try:
@@ -188,6 +203,7 @@ def scan_devices():
             vendor = " ".join(fields[2].split())[:80] if len(fields) > 2 else "Tidak dikenal"
             if int(mac[:2], 16) & 2 or not vendor or vendor.lower().startswith(("(unknown", "unknown")):
                 vendor = "Tidak dikenal"
+            vendor = short_brand(vendor)
             devices[ip] = (device_name(ip, mac, vendor, names), mac, vendor)
         lines = ["==== Connected Devices ====", f"Perangkat terdeteksi: {len(devices)}", ""]
         for ip, (name, mac, vendor) in sorted(devices.items()):
