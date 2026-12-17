@@ -851,10 +851,10 @@ class OwnerBot(unittest.TestCase):
             refresh, "publish"
         ) as publish:
             with patch.object(bot, "request", side_effect=actions.perform), patch.object(
-                actions, "restart_dns", return_value="Respons DNS OK"
+                actions, "clean_apps", return_value="Respons DNS OK"
             ) as dns:
                 report = self.bot.receive(self.msg("/clean"))
-                self.assertEqual(report, refresh.manual() + "\n\nRestart DNS:\nRespons DNS OK")
+                self.assertEqual(report, refresh.manual() + "\n\nPembersihan aplikasi:\nRespons DNS OK")
                 dns.assert_called_once_with()
             refresh.manual(True)
             refresh.scheduled()
@@ -866,6 +866,43 @@ class OwnerBot(unittest.TestCase):
                 [call(cfg, False), call(cfg, False), call(cfg, True), call(cfg, False)],
             )
             publish.assert_called_once_with(cfg, [])
+
+    def test_clean_applications_keeps_indices_and_restarts_dns(self):
+        with patch.object(actions.storage_policy, "finish_apt", return_value="APT OK") as apt, patch.object(
+            actions.storage_policy, "clean_node_cache", return_value="Node OK"
+        ), patch.object(actions.adguard_clean, "clean", return_value=["AdGuard Query log: Cleared"]), patch.object(
+            actions, "restart_dns", return_value="Respons DNS OK"
+        ) as dns:
+            report = actions.clean_apps()
+            apt.assert_called_once_with(include_indices=False)
+            dns.assert_called_once_with()
+            self.assertIn("AdGuard Query log: Cleared", report)
+            self.assertIn("Respons DNS OK", report)
+
+    def test_adguard_api_auth_failure_does_not_clear(self):
+        helper = actions.adguard_clean
+        with patch.object(helper.Path, "is_file", return_value=True), patch.object(
+            helper, "read_private", return_value=b'{"user":"test","password":"fixture"}'
+        ), patch.object(helper, "endpoint", return_value=("127.0.0.1", 3000)), patch.object(
+            helper, "api", return_value=401
+        ) as api:
+            report = helper.clean()
+            self.assertIn("autentikasi gagal", report[0])
+            self.assertEqual(api.call_count, 1)
+            self.assertEqual(api.call_args.args[2:], ("GET", "status"))
+
+    def test_adguard_api_only_three_known_clear_operations(self):
+        helper = actions.adguard_clean
+        with patch.object(helper.Path, "is_file", return_value=True), patch.object(
+            helper, "read_private", return_value=b'{"user":"test","password":"fixture"}'
+        ), patch.object(helper, "endpoint", return_value=("127.0.0.1", 3000)), patch.object(
+            helper, "api", return_value=200
+        ) as api:
+            self.assertTrue(all("Cleared" in x for x in helper.clean()))
+            self.assertEqual([x.args[2:] for x in api.call_args_list], [
+                ("GET", "status"), ("POST", "querylog_clear"),
+                ("POST", "stats_reset"), ("POST", "cache_clear"),
+            ])
 
     def test_dns_restart_order(self):
         with patch.object(refresh, "cmd", side_effect=["", "active", "", "active"]) as cmd, patch.object(
