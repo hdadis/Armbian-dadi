@@ -24,7 +24,7 @@ def command(*args):
     return sp.check_output(args, text=True, timeout=20, stderr=sp.DEVNULL).strip()
 
 
-def storage():
+def storage(test=False):
     require(HDD.resolve() == HDD and HDD.is_mount(), "Pasang HDD di /mnt/External")
     row = command(
         "findmnt", "-nr", "--nofsroot", "-M", str(HDD), "-o", "SOURCE,FSTYPE,MAJ:MIN"
@@ -52,9 +52,11 @@ def storage():
     )
     uuid = command("lsblk", "-ndo", "UUID", row[0])
     require(re.fullmatch("[a-fA-F0-9-]{4,64}", uuid), "UUID HDD tidak tersedia")
-    require(
-        shutil.disk_usage(HDD).free >= 4 * 2**30, "Sediakan sedikitnya 4 GiB di HDD"
-    )
+    minimum = 2 if test else 4
+    require(shutil.disk_usage(HDD).free >= minimum * 2**30,
+            f"Sediakan sedikitnya {minimum} GiB di HDD")
+    if test:
+        print("Mode uji CCTV: jangan aktifkan rekaman kamera pada media kecil.")
     return uuid, row[2]
 
 
@@ -83,8 +85,8 @@ def protected():
     return "i" in command("lsattr", "-d", str(TARGET)).split()[0]
 
 
-def bind(expected):
-    uuid, device = storage()
+def bind(expected, test=False):
+    uuid, device = storage(test)
     require(expected == uuid, "UUID HDD rekaman berbeda")
     require(
         HOME.resolve() == HOME and TARGET.is_dir() and not TARGET.is_symlink(),
@@ -145,7 +147,7 @@ def trusted_uuid():
     return disk.uuid
 
 
-def unit(uuid):
+def unit(uuid, test=False):
     dynamic = uuid == "trusted"
     require(dynamic or re.fullmatch("[a-fA-F0-9-]{4,64}", uuid), "UUID tidak valid")
     order = (
@@ -160,7 +162,7 @@ RequiresMountsFor=/mnt/External
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/cctv.py {uuid}
+ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/cctv.py {uuid}{" test" if test else ""}
 RemainAfterExit={"no" if dynamic else "yes"}
 TimeoutStartSec=60
 UMask=0027
@@ -192,7 +194,7 @@ def migrate(app, plan):
     plan.checks.append(["systemd-analyze", "verify", str(path)])
 
 
-def setup(app, uuid, approved=None):
+def setup(app, uuid, approved=None, test=False):
     validate_config()
     plan = app.Plan()
     path = app.SYSTEM + UNIT
@@ -202,18 +204,19 @@ def setup(app, uuid, approved=None):
     )
     if dynamic:
         require(trusted_uuid() == uuid.upper(), "Media CCTV berubah")
-        migrate(app, plan)
+        if not test:
+            migrate(app, plan)
     if not dynamic or Path(path) not in plan.files:
         plan.managed(
             "/usr/local/share/all-ai/cctv.py",
             Path(__file__).read_bytes(),
             prior=("ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",),
         )
-        plan.add(path, unit("trusted" if dynamic else uuid))
+        plan.add(path, unit("trusted" if dynamic else uuid, test))
     plan.checks.append(["systemd-analyze", "verify", path])
     if TARGET.is_mount():
         require(Path(path).is_file(), "Mount rekaman lain dipertahankan")
-        bind(uuid)
+        bind(uuid, test)
         plan.commit()
         app.run("systemctl", "enable", "--now", UNIT)
         return
@@ -232,7 +235,7 @@ def setup(app, uuid, approved=None):
         )
     ):
         raise ValueError("Pengaman dibatalkan. Jangan mulai rekaman.")
-    require(storage()[0] == uuid, "HDD berubah")
+    require(storage(test)[0] == uuid, "HDD berubah")
     tx = plan.commit()
     marked = False
     try:
@@ -248,7 +251,7 @@ def setup(app, uuid, approved=None):
             marked = True
         require(protected(), "Direktori dasar belum terkunci")
         app.run("systemctl", "enable", "--now", UNIT)
-        bind(uuid)
+        bind(uuid, test)
     except BaseException:
         if TARGET.is_mount():
             print("Periksa mount rekaman sebelum rollback. Tidak melepas media aktif.")
@@ -263,16 +266,17 @@ def setup(app, uuid, approved=None):
 
 
 if __name__ == "__main__":
-    if os.geteuid() != 0 or len(sys.argv) != 2:
+    if os.geteuid() != 0 or len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "test"):
         sys.exit(2)
+    test = len(sys.argv) == 3
     try:
         if sys.argv[1] == "trusted":
             validate_config()
             current = trusted_uuid()
-            actual = storage()[0]
+            actual = storage(test)[0]
             require(actual.upper() == current, "HDD berubah")
-            bind(actual)
+            bind(actual, test)
         else:
-            bind(sys.argv[1])
+            bind(sys.argv[1], test)
     except (ValueError, OSError, sp.SubprocessError) as exc:
         sys.exit("Mount rekaman gagal: " + type(exc).__name__)
