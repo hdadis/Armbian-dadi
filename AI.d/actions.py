@@ -20,7 +20,7 @@ sys.path.pop(0)
 
 RUNTIME = Path("/run/ai-monitor")
 RESULT = Path("/run/ai-monitor-result.json")
-CHOICES = {"clean", "restartservices", "devices", "restartdns"}
+CHOICES = {"clean", "restartservices", "devices"}
 SOURCES = (
     Path("/var/lib/misc/dnsmasq.leases"),
     Path("/var/lib/dhcp/dnsmasq.leases"),
@@ -319,10 +319,8 @@ def perform(action):
         return scanned if scanned is not None else leases()
     try:
         if action == "clean":
-            return refresh.manual()
+            return refresh.manual(after=restart_dns)
         with refresh.exclusive():
-            if action == "restartdns":
-                return restart_dns()
             result = []
             for service in ("smbd", "cups"):
                 try:
