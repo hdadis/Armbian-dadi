@@ -795,13 +795,29 @@ class OwnerBot(unittest.TestCase):
                   "addr_info": [{"scope": "global", "local": "192.168.18.20", "prefixlen": 24}]}]
         routes = [{"dev": "eth0"}]
         mac, label = next((k, v) for k, v in actions.CUSTOM_DEVICES.items() if ":" in k)
-        with patch.object(actions.sp, "check_output", side_effect=[
+        with patch.object(actions, "adguard_names", return_value=({}, {})), patch.object(actions.sp, "check_output", side_effect=[
                 json.dumps(links), json.dumps(routes), "192.168.18.4 " + mac + " Vendor\n"]) as cmd:
             result = actions.perform("devices")
         self.assertIn("Nama : " + label, result)
         self.assertIn("-----------------------", result)
         self.assertEqual(cmd.call_args.args[0][-1], "192.168.18.0/24")
         self.assertIn("arp-scan", app.packages({"telegram"}))
+
+    def test_adguard_device_name_priority(self):
+        mac = "02:00:00:00:00:01"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "AdGuardHome.yaml"
+            path.write_text("dhcp:\n  static_leases:\n    - mac: '" + mac +
+                            "'\n      ip: 192.168.18.4\n      hostname: Old name\n"
+                            "clients:\n  persistent:\n    - name: New name\n"
+                            "      ids: ['" + mac + "']\n")
+            path.chmod(0o600)
+            with patch.object(actions.os, "fstat") as st:
+                st.return_value = Mock(st_mode=0o100600, st_uid=0)
+                names = actions.adguard_names(path)
+            self.assertEqual(actions.device_name("192.168.18.4", mac, "Vendor", names), "New name")
+            self.assertEqual(actions.adguard_names(Path(folder) / "missing"), ({}, {}))
+        self.assertIn("python3-yaml", app.packages({"telegram"}))
 
     def test_original_device_layout(self):
         with patch.object(actions, "SOURCES", []):
