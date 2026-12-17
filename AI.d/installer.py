@@ -1032,7 +1032,7 @@ WorkingDirectory=/mnt/External/Downloads/IDM""",
             unit(
                 plan,
                 "ai-cloudflared",
-                "/usr/bin/cloudflared tunnel --no-autoupdate run --token-file %d/tunnel",
+                "/usr/bin/cloudflared tunnel --no-autoupdate run --token-file ${CREDENTIALS_DIRECTORY}/tunnel",
                 "DynamicUser=yes\nLoadCredential=tunnel:/etc/all-ai/tunnel",
             )
 
