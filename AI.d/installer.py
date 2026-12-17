@@ -1289,11 +1289,11 @@ def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
             install()
 
 
-def shinobi(apply, approved=None):
+def shinobi(apply, approved=None, test=False):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
         print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
         if apply:
-            cctv.setup(sys.modules[__name__], cctv.storage()[0], approved)
+            cctv.setup(sys.modules[__name__], cctv.storage(test)[0], approved, test=test)
         return
     need(not os.path.lexists("/home/Shinobi"), "Periksa instalasi Shinobi lama")
     if not apply:
@@ -1308,7 +1308,7 @@ def shinobi(apply, approved=None):
     )
     need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")
     capacity.check(1024 * 2**20, min_ram=640)
-    uuid, _ = cctv.storage()
+    uuid, _ = cctv.storage(test)
     print(
         "Jangan mulai kamera sebelum pengaman HDD diverifikasi. Pilih tidak untuk autostart vendor dahulu."
     )
@@ -1335,7 +1335,7 @@ def shinobi(apply, approved=None):
             Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
             "Verifikasi Shinobi manual",
         )
-    cctv.setup(sys.modules[__name__], uuid, approved)
+    cctv.setup(sys.modules[__name__], uuid, approved, test=test)
 
 
 VENDORS = {
@@ -1572,6 +1572,8 @@ def main():
         action="store_true",
         help="Instalasi otomatis sesudah wizard awal, semua modul atau pilihan",
     )
+    cli.add_argument("--force-shinobi", action="store_true",
+                     help="Mode uji Shinobi/Tailscale: RAM 256 MiB, USB 2 GiB; tanpa kamera")
     cli.add_argument("--bind")
     cli.add_argument(
         "--credentials",
@@ -1601,6 +1603,9 @@ def main():
         help="Tambahkan pengecualian domain asli ke AdGuard",
     )
     args = cli.parse_args()
+    need(not args.force_shinobi or (args.install and "shinobi" in args.modules
+         and set(args.modules) <= {"shinobi", "tailscale"}),
+         "--force-shinobi hanya untuk --install shinobi [tailscale]")
     need(not args.dhcp_leases or (args.install and (not args.modules or "adguard" in args.modules)),
          "--dhcp-leases hanya untuk --install adguard")
     need(not args.lpadmin or args.install, "Gunakan --install printer untuk --lpadmin")
