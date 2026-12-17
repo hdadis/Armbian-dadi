@@ -82,6 +82,33 @@ def artifact(app, args, name, folder):
     args.sha256 = sha
 
 
+def install_ytdlp(app, folder):
+    """Fetch official ARM64 standalone and verify release checksum before installation."""
+    app.capacity.check(128 * 2**20)
+    base = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
+    asset = "yt-dlp_linux_aarch64"
+    for name in (asset, "SHA2-256SUMS"):
+        app.run("curl", "-q", "--proto", "=https", "--proto-redir", "=https",
+                "-fsSL", "--retry", "2", "--max-time", "180", "--max-filesize",
+                str(96 * 2**20), "-o", str(folder / name), base + name)
+    sums = (folder / "SHA2-256SUMS").read_text().splitlines()
+    matches = [line.split()[0] for line in sums
+               if len(line.split()) == 2 and line.split()[1].lstrip("*") == asset]
+    app.need(len(matches) == 1 and re.fullmatch(r"[0-9a-f]{64}", matches[0]),
+             "Checksum yt-dlp resmi tidak ditemukan")
+    body = app.checked(folder / asset, matches[0])
+    app.need(body[:4] == b"\x7fELF" and body[4:6] == b"\x02\x01"
+             and body[18:20] == b"\xb7\x00", "Binary yt-dlp bukan ELF ARM64")
+    dest = Path("/usr/local/bin/yt-dlp")
+    app.trusted(dest.parent)
+    previous = app.current(dest)
+    plan = app.Plan()
+    plan.add(dest, body, 0o755, replace=previous is not None)
+    plan.checks.append(["/usr/sbin/runuser", "-u", "nobody", "--",
+                        str(dest), "--version"])
+    plan.commit()
+
+
 def configure(app, args, name):
     plan = app.Plan()
     app.modules(plan, args, {name}, app.listeners())
@@ -647,6 +674,7 @@ def stage(app, args, name, folder):
             mount_sshfs(app, args, app.EXT / "Downloads/IDM")
         setup_dest(app, app.account(args.user))
         prompt_credentials(app, "2", ["aria.conf"])
+        install_ytdlp(app, folder)
     if name == "ariang":
         if active(app, "ariang"):
             raise Pending("AriaNg lama aktif")
