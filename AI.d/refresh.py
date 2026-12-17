@@ -773,13 +773,24 @@ def exclusive():
         os.close(fd)
 
 
-def manual(dry=False):
+def manual(dry=False, full=False):
     with exclusive():
         low_priority()
         notes, alerts = inspect(config(), dry)
+        if full:
+            # Share the installer lock, and decline cleanup on an unknown schedule.
+            if duplicate():
+                alerts.append("Jadwal REFRESH lain terdeteksi; full dilewati")
+            else:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                try:
+                    import storage_policy
+                    storage_policy.full_cleanup(dry, notes, alerts)
+                finally:
+                    sys.path.pop(0)
         return "\n".join(
             [
-                "Simulasi REFRESH" if dry else "REFRESH",
+                ("Simulasi REFRESH" if dry else "REFRESH") + (" FULL" if full else ""),
                 *notes,
                 *("Peringatan: " + item for item in alerts),
             ]
@@ -840,8 +851,9 @@ def scheduled(light=False):
 if __name__ == "__main__":
     os.environ["LC_ALL"] = "C"
     try:
-        if sys.argv[1:] in (["--manual"], ["--manual", "--dry-run"]):
-            print(manual("--dry-run" in sys.argv))
+        if sys.argv[1:] in (["--manual"], ["--manual", "--dry-run"],
+                            ["--manual", "--full"], ["--manual", "--full", "--dry-run"]):
+            print(manual("--dry-run" in sys.argv, full="--full" in sys.argv))
         elif sys.argv[1:] == ["--health"]:
             scheduled(light=True)
         elif len(sys.argv) == 1:
