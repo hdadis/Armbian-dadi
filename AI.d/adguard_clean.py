@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import warnings
+import emmc_guard
 
 ROOT = Path("/etc/all-ai")
 CREDENTIAL = ROOT / "adguard-clean.json"
@@ -45,6 +46,39 @@ def command(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL, timeout=4)
 
 
+def verified_storage(pid, cfg):
+    # Accept only the standard ALL-AI vendor layout, never a custom work directory.
+    base = CONFIG.parent
+    proc = Path("/proc") / str(pid)
+    if (proc / "exe").resolve(strict=True) != base / "AdGuardHome":
+        raise ValueError("unknown executable")
+    if (proc / "cwd").resolve(strict=True) != base:
+        raise ValueError("unknown working directory")
+    raw = (proc / "cmdline").read_bytes().split(b"\0")
+    args = [a.decode() for a in raw[1:] if a]
+    allowed = {"-s": "run", "--service": "run", "-c": str(CONFIG),
+               "--config": str(CONFIG), "-w": str(base), "--work-dir": str(base)}
+    while args:
+        arg = args.pop(0)
+        if arg in ("--no-check-update", "-v", "--verbose"):
+            continue
+        key, sep, value = arg.partition("=")
+        if not sep:
+            if not args:
+                raise ValueError("unknown option")
+            value = args.pop(0)
+        if allowed.get(key) != value:
+            raise ValueError("custom runtime paths")
+    for section in ("querylog", "statistics"):
+        if (cfg.get(section) or {}).get("dir_path"):
+            raise ValueError("custom data directory")
+    if not emmc_guard.safe(CONFIG) or not emmc_guard.safe_tree(base / "data"):
+        raise ValueError("AdGuard data not on verified eMMC")
+    # Vendor service must see the same files, without its own nested mount.
+    if (proc / "ns/mnt").stat().st_ino != Path("/proc/self/ns/mnt").stat().st_ino:
+        raise ValueError("different mount namespace")
+
+
 def endpoint():
     import yaml
     cfg = yaml.safe_load(read_private(CONFIG, 2 * 1024 * 1024))
@@ -68,8 +102,10 @@ def endpoint():
         if len(fields) < 5:
             continue
         bind, _, number = fields[3].rpartition(":")
+        match = re.search(r'\("AdGuardHome",pid=(\d+)', line)
         if (number == str(port) and bind.strip("[]") in (host, "0.0.0.0", "*")
-                and re.search(r'\("AdGuardHome",pid=\d+', line)):
+                and match):
+            verified_storage(int(match[1]), cfg)
             return host, port
     raise ValueError("AdGuard HTTP listener not verified")
 
