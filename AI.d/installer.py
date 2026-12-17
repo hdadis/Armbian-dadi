@@ -1466,6 +1466,8 @@ def health(names):
 
 
 def refresh_files(plan):
+    if Path(SYSTEM + cctv.UNIT).is_file():
+        cctv.startup_guard(sys.modules[__name__], plan)
     config = refresh.CONFIG
     trusted(config.parent)
     refresh.config(HERE / "refresh.conf")
@@ -1498,6 +1500,7 @@ def refresh_files(plan):
             "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
             digest((HERE / "refresh-pre-oui.txt").read_bytes()),
+            digest((HERE / "refresh-oui-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
