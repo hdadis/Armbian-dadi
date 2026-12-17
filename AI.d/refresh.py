@@ -789,7 +789,7 @@ def manual(dry=False, full=False, after=None):
                 finally:
                     sys.path.pop(0)
         if after is not None and not dry:
-            notes.extend(("", "Restart DNS:", *after().splitlines()))
+            notes.extend(("", "Pembersihan aplikasi:", *after().splitlines()))
         return "\n".join(
             [
                 ("Simulasi REFRESH" if dry else "REFRESH") + (" FULL" if full else ""),
