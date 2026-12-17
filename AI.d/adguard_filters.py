@@ -57,9 +57,8 @@ ProtectHome=yes
 SCHEDULE = """[Unit]
 Description=ALL-AI check age of combined AdGuard filter
 [Timer]
-OnCalendar=*-*-* 03:00:00
+OnCalendar=hourly
 Persistent=true
-RandomizedDelaySec=5min
 [Install]
 WantedBy=timers.target
 """
@@ -94,21 +93,23 @@ def clean(source, target):
     with source.open(encoding="utf-8-sig") as f:
         for raw in f:
             line = raw.strip()
-            if not line or line.startswith(("!", "#", "$", "@@", "[")):
+            if not line or line.startswith(("!", "#", "$", "[")):
                 continue
             if "\x00" in line or line.startswith("<") or len(line) > 65536:
                 raise ValueError("Respons filter bukan daftar aturan yang valid")
-            target.write(line + "\n")
             count += 1
+            # Some original sources contain exceptions only (e.g. referral list).
+            if not line.startswith("@@"):
+                target.write(line + "\n")
     if not count:
         raise ValueError("Sumber filter kosong")
 
 
 def build(out=OUT, sources=SOURCES, rules=None, force=False):
-    if out.is_file() and not force and time.time() - out.stat().st_mtime < INTERVAL:
-        return False
     if out.is_symlink() or not out.parent.is_dir():
         raise ValueError("Lokasi filter tidak aman")
+    if out.is_file() and not force and time.time() - out.stat().st_mtime < INTERVAL:
+        return False
     if shutil.disk_usage(out.parent).free < 1280 * MIB:
         raise ValueError("Ruang kosong tidak cukup untuk memperbarui filter")
     with tempfile.TemporaryDirectory(prefix=".build-", dir=out.parent) as tmp:
