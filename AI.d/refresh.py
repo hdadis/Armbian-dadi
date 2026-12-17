@@ -18,6 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import telemetry
+import emmc_guard
 
 sys.path.pop(0)
 
@@ -229,7 +230,6 @@ def cache_large(limit):
 
 
 def clean(cfg, free, points, dry, notes):
-    import emmc_guard
     if not cfg["autoclean"] or free >= cfg["min_free_mib"]:
         return
     if not emmc_guard.safe_tree(CACHE) or not emmc_guard.safe_tree(INDEX):
@@ -546,7 +546,6 @@ RULE = Path("/usr/local/share/all-ai/refresh.logrotate")
 
 def rotate(points, dry, notes):
     # Only eMMC: /var/log on ZRAM or external storage is left untouched.
-    import emmc_guard
     if not emmc_guard.safe(LOGDIR, tree=True) or not emmc_guard.safe(RULE):
         notes.append("Log ALL-AI dilewati: bukan eMMC terverifikasi")
         return
@@ -661,7 +660,6 @@ def update_oui(dry, notes, alerts):
         return
     now = time.time()
     try:
-        import emmc_guard
         if not all(emmc_guard.safe(p) for p in (OUI, OUI.parent, OUI_ATTEMPT)):
             alerts.append("Database Brand dilewati: bukan eMMC terverifikasi")
             return
