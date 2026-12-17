@@ -186,7 +186,7 @@ def scan_devices():
             devices[ip] = (device_name(ip, mac, vendor, names), mac, vendor)
         lines = ["==== Connected Devices ====", f"Perangkat terdeteksi: {len(devices)}", ""]
         for ip, (name, mac, vendor) in sorted(devices.items()):
-            lines.extend((f"Nama : {name}", f"Merk : {vendor}", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
+            lines.extend((f"Nama  : {name}", f"Brand : {vendor}", f"IP    : {ip}", f"MAC   : {mac}", "-----------------------"))
         return "\n".join(lines)
     except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
         return None
@@ -254,7 +254,7 @@ def leases():
     for ip in sorted(devices, key=lambda a: (a.version, int(a))):
         name, mac = devices[ip]
         name = device_name(ip, mac, name, names)
-        lines.extend((f"Nama : {name}", "Merk : Belum terdeteksi", f"IP   : {ip}", f"MAC  : {mac}", "-----------------------"))
+        lines.extend((f"Nama  : {name}", "Brand : Belum terdeteksi", f"IP    : {ip}", f"MAC   : {mac}", "-----------------------"))
     return "\n".join(lines)
 
 
