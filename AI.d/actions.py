@@ -279,6 +279,30 @@ def leases():
     return "\n".join(lines)
 
 
+def wait_adguard(timeout=60):
+    """Poll the existing DNS listener; do not restart a warming-up service."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        started = time.monotonic()
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            hosts = refresh.dns_ports(timeout=min(3, remaining)).get("AdGuardHome", [])
+            for host in hosts[:2]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                if refresh.probe("AdGuardHome", 53, host, timeout=min(4, remaining)):
+                    return True
+        except (OSError, sp.SubprocessError, ValueError):
+            pass
+        delay = min(5 - (time.monotonic() - started), deadline - time.monotonic())
+        if delay > 0:
+            time.sleep(delay)
+    return False
+
+
 def restart_dns():
     result = []
     for service in ("unbound", "AdGuardHome"):
@@ -298,11 +322,10 @@ def restart_dns():
                     result.append("Unbound belum merespons DNS")
                     break
             else:
-                hosts = refresh.dns_ports().get("AdGuardHome", [])
-                if any(refresh.probe(service, 53, host) for host in hosts[:2]):
+                if wait_adguard():
                     result.append("Respons DNS OK")
                 else:
-                    result.append("Peringatan: respons DNS belum terverifikasi")
+                    result.append("Peringatan: respons DNS belum terverifikasi setelah 60 detik")
         except (OSError, sp.SubprocessError, ValueError):
             result.append(service + " gagal atau waktu habis")
             break
