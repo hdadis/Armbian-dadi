@@ -269,7 +269,7 @@ def clean(cfg, free, points, dry, notes):
         notes.append("Autoclean paket usang selesai")
 
 
-def probe(name, port, host="127.0.0.1"):
+def probe(name, port, host="127.0.0.1", timeout=4):
     try:
         if name == "tailscaled":
             return (
@@ -288,7 +288,7 @@ def probe(name, port, host="127.0.0.1"):
             str(port),
             "example.org",
             "A",
-            timeout=4,
+            timeout=timeout,
         )
         return any(
             re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", line)
@@ -298,10 +298,10 @@ def probe(name, port, host="127.0.0.1"):
         return False
 
 
-def dns_ports():
+def dns_ports(timeout=10):
     # Use kernel-reported local listeners, never a configured remote resolver.
     listening = {}
-    for line in cmd("ss", "-Hlunp").splitlines():
+    for line in cmd("ss", "-Hlunp", timeout=timeout).splitlines():
         fields = line.split()
         if len(fields) < 5:
             continue
