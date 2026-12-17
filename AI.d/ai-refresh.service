@@ -1,0 +1,13 @@
+[Unit]
+Description=Pemeliharaan adaptif ALL-AI
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/refresh.py
+TimeoutStartSec=180
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

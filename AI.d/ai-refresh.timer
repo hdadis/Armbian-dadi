@@ -1,0 +1,10 @@
+[Unit]
+Description=Pemeliharaan adaptif ALL-AI
+
+[Timer]
+OnActiveSec=9min
+OnUnitActiveSec=6h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

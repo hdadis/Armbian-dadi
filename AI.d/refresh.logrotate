@@ -1,0 +1,8 @@
+/var/log/all-ai/maintenance.log {
+    size 256k
+    rotate 4
+    missingok
+    notifempty
+    create 0600
+    nocopytruncate
+}

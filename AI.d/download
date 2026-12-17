@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin
+if (( EUID == 0 )); then
+    [[ $# -gt 0 && "$1" != rpc ]] || exit 1
+    cd /
+    user=$(/usr/bin/python3 -I -c '
+import json, os, pwd, stat
+p = "/etc/all-ai/profile.json"
+s = os.lstat(p)
+assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and stat.S_IMODE(s.st_mode) == 0o600
+u = pwd.getpwnam(json.load(open(p))["user"])
+assert 1000 <= u.pw_uid < 65534
+print(u.pw_name)
+')
+    exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$(getent passwd "$user" | cut -d: -f6)" USER="$user" LOGNAME="$user" /usr/local/bin/ai-download "$@"
+fi
+umask 077
+dest=/mnt/External/Downloads/IDM
+cd -P -- "$dest"
+[[ "$PWD" == "$dest" && -w . ]] || exit 1
+# The current working directory pins the filesystem even on lazy unmount.
+read -r device fs < <(findmnt -nr -T . -o MAJ:MIN,FSTYPE)
+[[ "$device" != "$(findmnt -nr -T / -o MAJ:MIN)" ]] || exit 1
+case "$fs" in
+    nfs|nfs4|cifs|fuse.sshfs) ;;
+    ext2|ext3|vfat|ext4|xfs|btrfs|ntfs|ntfs3|fuseblk|exfat)
+        source_dev=/dev/block/$device
+        if [[ "$fs" == fuseblk ]]; then
+            source_dev=$(findmnt --nofsroot -nr -T . -o SOURCE)
+            [[ $source_dev =~ ^/dev/sd[a-z]+[0-9]*$ && -b $source_dev ]] || exit 1
+        fi
+        parents=$(lsblk -sno TRAN "$source_dev")
+        grep -qw usb <<<"$parents" || exit 1 ;;
+    *) exit 1 ;;
+esac
+free=$(df -Pk . | awk 'END {print $4}')
+(( free >= 2097152 )) || { echo 'Ruang kurang dari 2 GiB'; exit 1; }
+export TMPDIR=.
+# Bash uses 1024-byte blocks. Stay below FAT32's 2^32-1 byte file limit.
+size_limit=()
+if [[ $fs == vfat ]]; then
+    ulimit -f 4194303
+    size_limit=(--max-filesize 4294966272)
+fi
+aria_limits=(--max-concurrent-downloads=1 --max-connection-per-server=1 --split=1 --disk-cache=4M --file-allocation=none)
+
+if [[ ${1:-} == background ]]; then
+    shift
+    if [[ ${1:-} == log ]]; then
+        latest=$(find . -maxdepth 1 -type f -name '.all-ai-yt-*.log' -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')
+        [[ -n "$latest" ]] || { echo 'Belum ada log'; exit 1; }
+        exec tail -n 30 -f -- "$latest"
+    fi
+    [[ $# == 2 && "$1" =~ ^(video|mp3|m4a)$ && "$2" =~ ^https?:// ]] || exit 2
+    log=$(mktemp .all-ai-yt-XXXXXXXX.log)
+    nohup timeout 6h /usr/local/bin/ai-download "$@" </dev/null >"$log" 2>&1 &
+    echo "Unduhan dimulai, cek ytlog ($log)"
+    exit 0
+fi
+case "${1:-}" in
+    check) exit 0 ;;
+    rpc)
+        [[ -s "$CREDENTIALS_DIRECTORY/aria.conf" ]] || exit 1
+        grep -Eq '^rpc-secret=[A-Za-z0-9_-]{32,}$' "$CREDENTIALS_DIRECTORY/aria.conf" || exit 1
+        ! grep -qvE '^rpc-secret=[A-Za-z0-9_-]{32,}$' "$CREDENTIALS_DIRECTORY/aria.conf" || exit 1
+        state=/var/lib/ai-aria2/session
+        [[ -d /var/lib/ai-aria2 && ! -L "$state" ]] || exit 1
+        [[ -f "$state" ]] || touch "$state"
+        exec aria2c --dir=. --input-file="$state" --save-session="$state" --save-session-interval=1800 --auto-save-interval=300 --enable-rpc --rpc-listen-all=false \
+          --rpc-allow-origin-all=false "${aria_limits[@]}" \
+          --allow-overwrite=false \
+          --conf-path="$CREDENTIALS_DIRECTORY/aria.conf" ;;
+esac
+[[ $# == 2 && "$2" =~ ^https?:// ]] || { echo 'ai-download video|mp3|m4a|file URL'; exit 2; }
+# One interactive/background job per destination, independent of the RPC queue.
+exec 9<.
+flock -n 9 || { echo "Unduhan manual lain masih aktif"; exit 1; }
+case "$1" in
+    file) exec aria2c --no-conf "${aria_limits[@]}" --dir=. --allow-overwrite=false -- "$2" ;;
+    video) args=() ;;
+    mp3) args=(-x --audio-format mp3) ;;
+    m4a) args=(-f "bestaudio[ext=m4a]/bestaudio") ;;
+    *) exit 2 ;;
+esac
+exec nice -n 10 /usr/local/bin/yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
+    --paths home:. --paths temp:. "${args[@]}" -- "$2"

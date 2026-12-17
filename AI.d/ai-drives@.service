@@ -1,0 +1,14 @@
+[Unit]
+Description=Periksa media USB tepercaya ALL-AI (%I)
+After=local-fs.target systemd-udevd.service
+ConditionPathExists=/etc/all-ai/drives.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/share/all-ai/drives.py
+TimeoutStartSec=45
+Nice=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+(( EUID != 0 )) || { echo 'Jalankan di sesi audio pengguna'; exit 1; }
+sink=$(pactl get-default-sink)
+if [[ -z "$sink" || "${sink,,}" == *432* ]]; then
+    echo "Pilih sink normal agar pitch tidak diterapkan dua kali"
+    exit 1
+fi
+export ALSA_CONFIG_PATH=/usr/local/share/all-ai/alsa.conf
+export PULSE_SINK="$sink"
+umask 077
+# Share the user's normal MOC directory and playlist. Keep old ALL-AI state if present.
+dir="$HOME/.moc"
+if [[ ! -d "$dir" && -d "$HOME/.moc432" ]]; then dir="$HOME/.moc432"; fi
+mkdir -p "$dir"
+exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 -O ALSAMixer1=Master -O ALSAMixer2=Master "$@"
