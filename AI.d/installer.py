@@ -46,7 +46,7 @@ PACKAGES = {
     "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
     "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
     "nginx": "nginx",
-    "telegram": "python3 ca-certificates hostname",
+    "telegram": "python3 ca-certificates hostname libnss-systemd",
     "cloudflared": "cloudflared",
     "nes": "nginx",
     "downloader": "aria2 yt-dlp ffmpeg",
