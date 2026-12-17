@@ -10,6 +10,8 @@ PROC = Path("/proc")
 CGROUP = Path("/sys/fs/cgroup")
 FLOOR = 768
 STAGING = 256
+# Scoped to explicit Shinobi/Tailscale testing in deploy.install.
+TEST_LOW_RAM = False
 
 
 def memory():
@@ -109,6 +111,9 @@ def package_sizes(report, capture, metadata=None):
 
 
 def check(extra=0, apply=True, min_ram=384):
+    if TEST_LOW_RAM:
+        min_ram = min(min_ram, 256)
+        print("Mode uji CCTV: batas RAM 256 MiB; risiko OOM tetap ada.")
     mem = memory()
     free = shutil.disk_usage("/").free // MIB
     required = FLOOR + STAGING + (extra + MIB - 1) // MIB
