@@ -879,6 +879,38 @@ class OwnerBot(unittest.TestCase):
                 call("systemctl", "is-active", "AdGuardHome", timeout=5),
             ])
 
+    def test_adguard_waits_for_listener_without_restarting(self):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.object(actions.time, "monotonic", side_effect=lambda: clock[0]), patch.object(
+            actions.time, "sleep", side_effect=sleep
+        ), patch.object(refresh, "dns_ports", side_effect=[
+            {}, {}, {}, {}, {"AdGuardHome": ["192.168.18.20"]}
+        ]) as ports, patch.object(refresh, "probe", return_value=True) as probe:
+            self.assertTrue(actions.wait_adguard())
+            self.assertEqual(clock[0], 20)
+            self.assertEqual(ports.call_count, 5)
+            probe.assert_called_once_with("AdGuardHome", 53, "192.168.18.20", timeout=4)
+
+    def test_adguard_readiness_timeout(self):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.object(actions.time, "monotonic", side_effect=lambda: clock[0]), patch.object(
+            actions.time, "sleep", side_effect=sleep
+        ), patch.object(refresh, "dns_ports", return_value={}) as ports, patch.object(
+            refresh, "probe"
+        ) as probe:
+            self.assertFalse(actions.wait_adguard())
+            self.assertEqual(clock[0], 60)
+            self.assertEqual(ports.call_count, 12)
+            probe.assert_not_called()
+
+    def test_unbound_control_fragment(self):
+        self.assertEqual((app.HERE / "unbound-control.conf").read_text(),
+                         "remote-control:\n    control-interface: 127.0.0.1\n")
+
     def test_dns_restart_stops_on_unhealthy_upstream(self):
         with patch.object(refresh, "cmd", side_effect=["", "active"]) as cmd, patch.object(
             refresh, "probe", return_value=False
