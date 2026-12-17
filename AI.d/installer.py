@@ -1016,7 +1016,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-scan-v1.txt").read_bytes()),
                    digest((HERE / "actions-adguard-v1.txt").read_bytes()),
                    digest((HERE / "actions-vendor-v1.txt").read_bytes()),
-                   digest((HERE / "actions-brand-v1.txt").read_bytes())),
+                   digest((HERE / "actions-brand-v1.txt").read_bytes()),
+                   digest((HERE / "actions-lan-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
@@ -1496,6 +1497,7 @@ def refresh_files(plan):
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
             "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
+            digest((HERE / "refresh-pre-oui.txt").read_bytes()),
         ),
     )
     plan.managed(
