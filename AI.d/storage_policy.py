@@ -1,4 +1,4 @@
-"""Installation-only cleanup. Never remove installed packages or application data."""
+"""Explicit cache cleanup. Never remove installed packages or application data."""
 import fcntl
 import os
 from pathlib import Path
@@ -42,7 +42,7 @@ def apt_lock(path):
 
 
 def finish_apt():
-    """Call only after all requested modules finished successfully."""
+    """Call after successful installation or explicit full maintenance."""
     try:
         if not safe(ARCHIVES) or not safe(LISTS) or not safe(FRONTEND.parent):
             raise ValueError("jalur APT bukan direktori root lokal")
@@ -50,8 +50,9 @@ def finish_apt():
         with ExitStack() as stack:
             stack.enter_context(apt_lock(FRONTEND))
             stack.enter_context(apt_lock(LISTS / "lock"))
-            sp.run(["apt-get", "-o", "Dir::Cache::archives=" + str(ARCHIVES),
-                    "clean"], check=True, timeout=60)
+            if any(p.is_file() and p.suffix == ".deb" for p in ARCHIVES.iterdir()):
+                sp.run(["apt-get", "-o", "Dir::Cache::archives=" + str(ARCHIVES),
+                        "clean"], check=True, timeout=60)
             for path in LISTS.iterdir():
                 if path.name == "lock":
                     continue
@@ -59,9 +60,9 @@ def finish_apt():
                 if (stat.S_ISREG(attr.st_mode) and attr.st_uid == 0
                         and attr.st_nlink == 1):
                     path.unlink()
-        print("Cache dan indeks APT dibersihkan; indeks diunduh saat paket diperlukan.")
+        return "Cache dan indeks APT diperiksa/dibersihkan; tanpa APT update."
     except (OSError, ValueError, sp.SubprocessError) as exc:
-        print("Pembersihan APT dilewati:", type(exc).__name__)
+        return "Pembersihan APT dilewati: " + type(exc).__name__
 
 
 def node_build_running():
@@ -80,14 +81,22 @@ def node_build_running():
 
 
 def clean_node_cache():
-    # Only after a newly completed vendor install, never during regular REFRESH.
+    # After a new vendor install or explicit full maintenance, not regular REFRESH.
     try:
         if node_build_running():
-            print("Cache Node.js dipertahankan: build masih berjalan")
-            return
+            return "Cache Node.js dipertahankan: build masih berjalan"
         for path in NODE_CACHES:
             if path.exists() and safe(path):
                 shutil.rmtree(path)
-        print("Cache unduhan NPM dan header node-gyp dibersihkan.")
+        return "Cache unduhan NPM dan header node-gyp diperiksa/dibersihkan."
     except (OSError, ValueError) as exc:
-        print("Pembersihan cache Node.js dilewati:", type(exc).__name__)
+        return "Pembersihan cache Node.js dilewati: " + type(exc).__name__
+
+def full_cleanup(dry, notes, alerts):
+    """No downloads, package removal, service restarts, or application data deletion."""
+    if dry:
+        notes.append("Rencana FULL: arsip APT, indeks APT dan cache build Node.js")
+        return
+    for cleanup in (finish_apt, clean_node_cache):
+        message = cleanup()
+        (alerts if "dilewati" in message else notes).append(message)
