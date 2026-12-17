@@ -166,6 +166,31 @@ class Guided(unittest.TestCase):
         self.assertIn("-O ALSADevice=ai432", wrapper)
         self.assertIn("-O ALSAMixer1=Master -O ALSAMixer2=Master", wrapper)
 
+    def test_ariang_lan_proxy(self):
+        body = app.ariang_body("192.168.18.20", "192.168.18.0/24")
+        self.assertIn("listen 192.168.18.20:6880;", body)
+        self.assertIn("allow 192.168.18.0/24;", body)
+        self.assertIn("deny all;", body)
+        self.assertIn("proxy_pass http://127.0.0.1:6800/jsonrpc;", body)
+        self.assertNotIn("listen 0.0.0.0", body)
+        self.assertNotIn("listen 6800", body)
+        with self.assertRaises(ValueError):
+            app.ariang_body("192.168.18.20", "0.0.0.0/0")
+        with self.assertRaises(ValueError):
+            app.ariang_body("192.168.18.20", "192.168.19.0/24")
+        self.assertNotIn("allow 192.", app.ariang_body("127.0.0.1"))
+
+    def test_ariang_migrate_known_lan(self):
+        old = app.ariang_body("192.168.18.20", "192.168.18.0/24").encode()
+        links = [{"addr_info": [{"local": "192.168.1.40", "prefixlen": 24}]}]
+        plan = Mock()
+        with patch.object(app, "local_address", return_value="192.168.1.40"), \
+             patch.object(app, "capture", return_value=json.dumps(links)), \
+             patch.object(app, "free_port"), patch.object(app, "current", return_value=old):
+            app.ariang_site(plan, "192.168.1.40", Mock())
+        self.assertIn(app.digest(old), plan.managed.call_args.kwargs["prior"])
+        self.assertIn("listen 192.168.1.40:6880;", plan.managed.call_args.args[1])
+
     def test_no_arbitrary_sshfs(self):
         for remote in [
             "root@server:/files",
