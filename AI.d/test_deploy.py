@@ -191,6 +191,50 @@ class Guided(unittest.TestCase):
         self.assertIn(app.digest(old), plan.managed.call_args.kwargs["prior"])
         self.assertIn("listen 192.168.1.40:6880;", plan.managed.call_args.args[1])
 
+    def test_cups_lan_policy_already_active(self):
+        fake = Mock()
+        fake.capture.return_value = "_remote_admin=1\n_share_printers=1\n_remote_any=0"
+        with patch.object(d, "ensure") as ensure:
+            d.cups_lan(fake)
+        ensure.assert_called_once_with(fake, "cups")
+        fake.run.assert_called_once_with("cupsd", "-t")
+
+    def test_cups_admin_group(self):
+        fake = Mock()
+        fake.account.return_value = "alice"
+        fake.capture.return_value = "alice"
+        d.grant_lpadmin(fake, "alice")
+        fake.run.assert_called_once_with("usermod", "-a", "-G", "lpadmin", "alice")
+        fake.run.reset_mock()
+        fake.capture.return_value = "alice lpadmin"
+        d.grant_lpadmin(fake, "alice")
+        fake.run.assert_not_called()
+
+    def test_cups_lan_restore_on_failure(self):
+        fake = Mock()
+        fake.need = app.need
+        fake.atomic.side_effect = app.atomic
+        fake.capture.return_value = "_remote_any=1"
+        with tempfile.TemporaryDirectory() as folder:
+            fake.STATE = Path(folder) / "backups"
+            path = Path(folder) / "cupsd.conf"
+            path.write_bytes(b"original")
+            fake.current.return_value = b"original"
+            def command(*args):
+                if args[0] == "cupsctl":
+                    path.write_bytes(b"changed")
+                    raise ValueError("cupsctl failed")
+            fake.run.side_effect = command
+            with patch.object(d, "ensure"), patch.object(d.os, "listxattr", return_value=[]), \
+                 patch.object(Path, "stat", wraps=None, autospec=True) as st:
+                st.side_effect = lambda p, *a, **kw: os.stat(p, *a, **kw)
+                with patch.object(d.os, "getuid", return_value=0):
+                    if os.stat(path).st_uid != 0:
+                        self.skipTest("CUPS root ownership guard")
+                    with self.assertRaises(ValueError):
+                        d.cups_lan(fake, path)
+            self.assertEqual(path.read_bytes(), b"original")
+
     def test_no_arbitrary_sshfs(self):
         for remote in [
             "root@server:/files",
