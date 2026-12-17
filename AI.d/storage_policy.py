@@ -9,6 +9,7 @@ import subprocess as sp
 from contextlib import ExitStack, contextmanager
 
 from refresh import local_path, mounts
+import emmc_guard
 
 ARCHIVES = Path("/var/cache/apt/archives")
 LISTS = Path("/var/lib/apt/lists")
@@ -44,12 +45,16 @@ def apt_lock(path):
 def finish_apt(include_indices=True):
     """Call after successful installation or explicit full maintenance."""
     try:
-        if not safe(ARCHIVES) or not safe(LISTS) or not safe(FRONTEND.parent):
+        if (not emmc_guard.safe_tree(ARCHIVES) or not emmc_guard.safe_tree(LISTS)
+                or not safe(FRONTEND.parent)
+                or FRONTEND.parent.stat().st_dev != emmc_guard.emmc_device()):
             raise ValueError("jalur APT bukan direktori root lokal")
         # apt-get clean owns the archive lock itself; do not lock it twice.
         with ExitStack() as stack:
             stack.enter_context(apt_lock(FRONTEND))
             stack.enter_context(apt_lock(LISTS / "lock"))
+            if not emmc_guard.safe_tree(ARCHIVES) or not emmc_guard.safe_tree(LISTS):
+                raise PermissionError("target APT changed")
             if any(p.is_file() and p.suffix == ".deb" for p in ARCHIVES.iterdir()):
                 sp.run(["apt-get", "-o", "Dir::Cache::archives=" + str(ARCHIVES),
                         "clean"], check=True, timeout=60)
@@ -57,7 +62,7 @@ def finish_apt(include_indices=True):
                 if path.name == "lock":
                     continue
                 attr = path.lstat()
-                if (stat.S_ISREG(attr.st_mode) and attr.st_uid == 0
+                if (emmc_guard.safe(path) and stat.S_ISREG(attr.st_mode) and attr.st_uid == 0
                         and attr.st_nlink == 1):
                     path.unlink()
         return ("Cache dan indeks APT diperiksa/dibersihkan; tanpa APT update."
@@ -87,7 +92,9 @@ def clean_node_cache():
         if node_build_running():
             return "Cache Node.js dipertahankan: build masih berjalan"
         for path in NODE_CACHES:
-            if path.exists() and safe(path):
+            if path.exists():
+                if not emmc_guard.safe_tree(path):
+                    return "Cache Node.js dilewati: target bukan eMMC aman"
                 shutil.rmtree(path)
         return "Cache unduhan NPM dan header node-gyp diperiksa/dibersihkan."
     except (OSError, ValueError) as exc:
