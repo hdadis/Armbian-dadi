@@ -1365,7 +1365,7 @@ def shinobi(apply, approved=None, test=False):
             "Verifikasi Shinobi manual",
         )
     cctv.setup(sys.modules[__name__], uuid, approved, test=test)
-    storage_policy.clean_node_cache()
+    print(storage_policy.clean_node_cache())
 
 
 VENDORS = {
@@ -1527,6 +1527,7 @@ def refresh_files(plan):
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
             digest((HERE / "refresh-pre-oui.txt").read_bytes()),
             digest((HERE / "refresh-oui-v1.txt").read_bytes()),
+            digest((HERE / "refresh-health-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
@@ -1541,7 +1542,9 @@ def refresh_files(plan):
         "/usr/local/share/all-ai/refresh.logrotate",
         (HERE / "refresh.logrotate").read_bytes(),
     )
-    plan.add("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755)
+    plan.managed("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755,
+                 prior=(digest((HERE / "refresh-wrapper-v1.txt").read_bytes()),))
+    plan.add("/usr/local/share/all-ai/storage_policy.py", (HERE / "storage_policy.py").read_bytes())
     plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
 
 
@@ -1553,6 +1556,8 @@ def setup_refresh():
         "ai-refresh.timer",
         "ai-health.service",
         "ai-health.timer",
+        "ai-full-clean.service",
+        "ai-full-clean.timer",
     ]
     interval = refresh.config(HERE / "refresh.conf")["interval_hours"]
     for name in units:
