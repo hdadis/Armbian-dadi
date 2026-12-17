@@ -166,7 +166,7 @@ class Bot:
             self.progress(msg, "⏳ Sedang mengambil data IP...")
             return ip_info()
         if action == "devices":
-            self.progress(msg, "🔎 Sedang membaca data perangkat lokal...")
+            self.progress(msg, "🔍 Sedang memindai jaringan lokal, mohon tunggu...")
             return request("devices")
         nonce = secrets.token_hex(16)
         choices = [
