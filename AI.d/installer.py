@@ -1014,7 +1014,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-legacy.txt").read_bytes()),
                    digest((HERE / "actions-format-v1.txt").read_bytes()),
                    digest((HERE / "actions-scan-v1.txt").read_bytes()),
-                   digest((HERE / "actions-adguard-v1.txt").read_bytes())),
+                   digest((HERE / "actions-adguard-v1.txt").read_bytes()),
+                   digest((HERE / "actions-vendor-v1.txt").read_bytes())),
         )
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
