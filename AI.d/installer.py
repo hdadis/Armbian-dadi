@@ -1031,8 +1031,10 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-brand-v1.txt").read_bytes()),
                    digest((HERE / "actions-lan-v1.txt").read_bytes()),
                    digest((HERE / "actions-short-brand-v1.txt").read_bytes()),
-                   digest((HERE / "actions-dns-v1.txt").read_bytes())),
+                   digest((HERE / "actions-dns-v1.txt").read_bytes()),
+                   digest((HERE / "actions-ready-v1.txt").read_bytes())),
         )
+        plan.add(monitor.parent / "adguard_clean.py", (HERE / "adguard_clean.py").read_bytes())
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
         # Never remove a credential or a locally edited file.
@@ -1543,6 +1545,7 @@ def refresh_files(plan):
             digest((HERE / "refresh-health-v1.txt").read_bytes()),
             digest((HERE / "refresh-full-v1.txt").read_bytes()),
             digest((HERE / "refresh-clean-dns-v1.txt").read_bytes()),
+            digest((HERE / "refresh-ready-v1.txt").read_bytes()),
         ),
     )
     plan.managed(
@@ -1559,7 +1562,8 @@ def refresh_files(plan):
     )
     plan.managed("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755,
                  prior=(digest((HERE / "refresh-wrapper-v1.txt").read_bytes()),))
-    plan.add("/usr/local/share/all-ai/storage_policy.py", (HERE / "storage_policy.py").read_bytes())
+    plan.managed("/usr/local/share/all-ai/storage_policy.py", (HERE / "storage_policy.py").read_bytes(),
+                 prior=(digest((HERE / "storage-policy-full-v1.txt").read_bytes()),))
     plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
 
 
