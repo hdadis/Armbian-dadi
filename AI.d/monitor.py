@@ -132,7 +132,7 @@ def request(action):
         tmp = Path(f.name)
         f.write(nonce + " " + action)
     os.replace(tmp, RUNTIME / "request")
-    deadline = time.monotonic() + 160
+    deadline = time.monotonic() + (310 if action == "clean" else 160)
     while time.monotonic() < deadline:
         try:
             key, text = json.loads(RESULT.read_text())
