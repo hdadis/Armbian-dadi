@@ -6,13 +6,14 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=
 base=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 case "${1:---install}" in
   --help|-h)
-    printf '%s\n' 'bash REFRESH-AI [--install|--dry-run|--run|--status]' \
+    printf '%s\n' 'bash REFRESH-AI [--install|--dry-run|--run|--full|--status]' \
       '  --install  Install/update REFRESH and its timers (default)' \
       '  --dry-run  Simulate installed REFRESH, without cleanup' \
       '  --run      Run installed REFRESH manually' \
+      '  --full     Run full cache cleanup manually' \
       '  --status   Show REFRESH timers'
     exit 0 ;;
-  --install|--dry-run|--run|--status) ;;
+  --install|--dry-run|--run|--full|--status) ;;
   *) echo 'Gunakan bash REFRESH-AI --help' >&2; exit 2 ;;
 esac
 if (( $# > 1 )); then
@@ -27,14 +28,17 @@ case "${1:---install}" in
   --install)
     exec /bin/bash "$base/ALL-AI" --install refresh ;;
   --status)
-    exec systemctl list-timers --all ai-health.timer ai-refresh.timer --no-pager ;;
-  --run|--dry-run)
+    exec systemctl list-timers --all ai-health.timer ai-refresh.timer ai-full-clean.timer --no-pager ;;
+  --run|--dry-run|--full)
     if [[ ! -x /usr/local/bin/refresh ]]; then
         echo 'REFRESH ALL-AI belum terpasang. Jalankan bash REFRESH-AI --install.' >&2
         exit 1
     fi
     if [[ $1 == --dry-run ]]; then
         exec /usr/local/bin/refresh --dry-run
+    fi
+    if [[ $1 == --full ]]; then
+        exec /usr/local/bin/refresh --full
     fi
     exec /usr/local/bin/refresh ;;
 esac
