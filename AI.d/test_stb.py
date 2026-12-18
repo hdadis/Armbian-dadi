@@ -12,14 +12,14 @@ import drives
 
 
 class Credentials(unittest.TestCase):
-    def test_range_and_distinct(self):
+    def test_range_and_keep(self):
         with patch.object(c.getpass, "getpass", side_effect=[
-                "ab", "é" * 7, "dup", "a b", "a b", "é" * 6, "é" * 6, ""]):
-            self.assertEqual(c.service_password("test", {"dup"}), "a b")
+                "ab", "é" * 7, "a b", "a b", "é" * 6, "é" * 6, ""]):
+            self.assertEqual(c.service_password("test"), "a b")
             self.assertEqual(c.adguard_password(), "é" * 6)
             self.assertEqual(c.service_password("keep"), "")
 
-    def test_four_prompts(self):
+    def test_one_password_for_four_services(self):
         fake = Mock()
         fake.AGH.exists.return_value = False
         fake.AGH.is_file.return_value = False
@@ -30,11 +30,30 @@ class Credentials(unittest.TestCase):
              patch.object(c.sys.stdin, "isatty", return_value=True), \
              patch.object(c.sys.stdout, "isatty", return_value=True), \
              patch.object(c.getpass, "getpass", side_effect=[
-                 "abc","abc","abc","def","def","ghi","ghi","jkl","jkl"]):
+                 "abc", "abc"]) as prompt:
             c.collect(fake, args, {"samba", "printer", "adguard"})
+        self.assertEqual(prompt.call_count, 2)
         self.assertEqual(args.blocked, {})
-        self.assertEqual(args.secrets, dict(linux="abc", samba="def", printer="ghi",
-                                            adguard=("dadi", "jkl")))
+        self.assertEqual(args.secrets, dict(linux="abc", samba="abc", printer="abc",
+                                            adguard=("dadi", "abc")))
+
+    def test_enter_preserves_existing_services(self):
+        fake = Mock()
+        fake.AGH.exists.return_value = True
+        fake.AGH.is_file.return_value = False
+        args = Args(user=None, saved_user=None, blocked={}, secrets={}, lpadmin=True)
+        with patch.object(c, "profile", return_value={"user": "dadi"}), \
+             patch.object(c, "ensure_account", return_value="dadi"), \
+             patch.object(c.resource, "setrlimit"), \
+             patch.object(c.sys.stdin, "isatty", return_value=True), \
+             patch.object(c.sys.stdout, "isatty", return_value=True), \
+             patch.object(c.getpass, "getpass", side_effect=[
+                 ""]) as prompt:
+            with patch.object(c, "samba_exists", return_value=True):
+                c.collect(fake, args, {"samba", "printer", "adguard"})
+        self.assertEqual(prompt.call_count, 1)
+        self.assertEqual(args.blocked, {})
+        self.assertEqual(args.secrets, {})
 
     def test_pam_is_local_and_repeatable(self):
         original = "@include common-auth\n@include common-account\n"

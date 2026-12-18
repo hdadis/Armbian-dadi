@@ -41,11 +41,10 @@ def hidden(label, validate=None):
         return value
 
 
-def service_password(label, used=()):
+def service_password(label):
     def validate(value):
         require(3 <= len(value.encode("utf-8")) <= 12 and not any(
             c in value for c in "\r\n\0"), "Sandi perlu 3–12 byte UTF-8.")
-        require(value not in used, "Gunakan sandi berbeda untuk setiap layanan.")
 
     while True:
         try:
@@ -54,8 +53,8 @@ def service_password(label, used=()):
             print(exc, "Coba lagi atau tekan Enter untuk melewati.")
 
 
-def adguard_password(used=()):
-    return service_password("Sandi admin AdGuard baru", used)
+def adguard_password():
+    return service_password("Sandi admin AdGuard baru")
 
 
 def set_linux(user, password):
@@ -360,15 +359,6 @@ def collect(app, args, names):
                 )
                 args.blocked.update({m: reason for m in modules})
 
-    used = set()
-    def ask(label):
-        if not tty:
-            return ""
-        secret = service_password(label, used)
-        if secret:
-            used.add(secret)
-        return secret
-
     def linux():
         cfg = profile(app)
         name = args.user or cfg.get("user") or "dadi"
@@ -392,16 +382,28 @@ def collect(app, args, names):
     if set(args.blocked) & account_modules:
         args.user = None
 
+    shared = None  # Empty input is a decision to preserve existing credentials.
     if args.user and set(names) & {"printer", "samba", "moc", "downloader"}:
         def login():
-            value = ask(f"Sandi login Linux {args.user} (mengubah akses sistem)")
+            nonlocal shared
+            labels = ["Linux (mengubah login sistem)"]
+            if "samba" in names:
+                labels.append("Samba")
+            if args.user == "dadi":
+                if "printer" in names:
+                    labels.append("CUPS")
+                if "adguard" in names and not app.AGH.exists():
+                    labels.append("AdGuard baru")
+            prompt = f"Satu sandi {args.user} untuk " + ", ".join(labels)
+            value = service_password(prompt) if tty else ""
+            shared = value
             if value:
                 args.secrets["linux"] = value
         handle(account_modules, login)
 
     def samba():
         if args.user:
-            secret = ask("Sandi Samba untuk " + args.user)
+            secret = shared
             if secret:
                 args.secrets["samba"] = secret
             else:
@@ -409,7 +411,7 @@ def collect(app, args, names):
 
     def printer():
         if args.user == "dadi":
-            secret = ask("Sandi CUPS terpisah untuk dadi")
+            secret = shared
             if secret:
                 args.secrets["printer"] = secret
                 if not getattr(args, "lpadmin", False):
@@ -442,7 +444,7 @@ def collect(app, args, names):
         require(tty, "Akun awal AdGuard belum tersedia")
         username = "dadi"
         print("Admin AdGuard baru:", username)
-        password = adguard_password(used)
+        password = shared if args.user == username and shared is not None else adguard_password()
         if not password:
             print("AdGuard ditunda karena sandi belum diisi.")
             raise InputError("Sandi admin AdGuard belum diisi")
