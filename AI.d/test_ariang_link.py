@@ -76,3 +76,36 @@ class Pairing(unittest.TestCase):
                 server.shutdown()
                 thread.join()
         self.assertEqual(calls, [("/jsonrpc", "aria2.getVersion")] * 2)
+
+
+class AutomaticLink(unittest.TestCase):
+    def run_link(self, results, interactive=True, failure=None):
+        import io
+        output = io.StringIO()
+        output.isatty = lambda: interactive
+        with patch.object(link.sys.stdin, "isatty", return_value=True), \
+             patch.object(link.sys, "stdout", output), \
+             patch.object(link, "generate", return_value="private-link", side_effect=failure) as generate:
+            link.after_install(app, results)
+        return output.getvalue(), generate.call_count
+
+    def test_unrelated_pending_still_displays_once(self):
+        text, count = self.run_link(dict(ariang="selesai", downloader="selesai", shinobi="ditunda"))
+        self.assertEqual(count, 1)
+        self.assertEqual(text.count("private-link"), 1)
+        self.assertNotIn("--ariang-link", text)
+
+    def test_no_secret_in_pipes(self):
+        text, count = self.run_link(dict(ariang="selesai"), interactive=False)
+        self.assertEqual(count, 0)
+        self.assertNotIn("private-link", text)
+
+    def test_incomplete_or_unrelated(self):
+        for result in [dict(ariang="gagal"), dict(ariang="selesai", downloader="ditunda"), dict(base="selesai")]:
+            self.assertEqual(self.run_link(result), ("", 0))
+
+    def test_error_sanitized(self):
+        text, count = self.run_link(dict(ariang="selesai"), failure=ValueError("private-link"))
+        self.assertEqual(count, 1)
+        self.assertNotIn("private-link", text)
+        self.assertIn("belum terhubung", text)

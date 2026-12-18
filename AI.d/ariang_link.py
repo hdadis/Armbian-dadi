@@ -1,4 +1,4 @@
-"""Generate a private AriaNg Command API link only on explicit request."""
+"""Generate a private AriaNg Command API link for the local operator."""
 import base64
 from http.client import HTTPConnection, HTTPException
 import ipaddress
@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import resource
+import sys
 
 SITE = Path("/etc/nginx/conf.d/all-ai-ariang.conf")
 INDEX_SHA = "473a95edb87511849294ad3afeea11255ac01d2e82fe2082a5c393ae90430689"
@@ -65,3 +66,21 @@ def generate(app):
     encoded = base64.urlsafe_b64encode(match[1]).decode("ascii")
     return (f"http://{host}:6880/#!/settings/rpc/set?protocol=http&host={host}"
             f"&port=6880&interface=jsonrpc&secret={encoded}")
+
+
+def after_install(app, results):
+    """Never send a credential to redirected installer output or change its exit status."""
+    if results.get("ariang") != "selesai" or results.get("downloader", "selesai") != "selesai":
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("Tautan AriaNg disembunyikan. Gunakan sudo bash ALL-AI --ariang-link di terminal pribadi.")
+        return
+    try:
+        url = generate(app)
+    except Exception:
+        # Upstream errors may contain sensitive response content.
+        print("AriaNg belum terhubung. Periksa nginx dan ai-aria2, lalu coba sudo bash ALL-AI --ariang-link.")
+        return
+    print("\nAriaNg • RPC terverifikasi. Buka tautan pribadi ini sekali di browser.")
+    print("Jangan bagikan tautan atau screenshot karena berisi token RPC.")
+    print(url, flush=True)

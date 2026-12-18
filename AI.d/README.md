@@ -6,7 +6,7 @@ Jalankan **`sudo bash ALL-AI --install`** dari checkout ini untuk memasang atau 
 
 ## AriaNg langsung terhubung
 
-Sesudah modul downloader dan ariang aktif, jalankan `sudo bash ALL-AI --ariang-link` di terminal pribadi. Klik tautan yang dihasilkan di browser LAN tepercaya. Jika diminta, setujui pengaturan dan muat ulang. AriaNg menyimpan pengaturan di profil browser itu. Selanjutnya gunakan alamat biasa di port 6880. Ulangi untuk browser baru atau setelah token aktif berubah.
+Jalankan `sudo bash ALL-AI --install --independent-tailscale` dari terminal pribadi. Setelah ringkasan instalasi, installer otomatis memeriksa UI dan RPC bila tahap AriaNg berhasil. Modul lain yang tertunda tidak menghalangi tautan. Tautan pribadi muncul hanya pada terminal interaktif, tidak saat output diarahkan ke file atau pipe. Klik tautan yang dihasilkan di browser LAN tepercaya. Jika diminta, setujui pengaturan dan muat ulang. AriaNg menyimpan pengaturan di profil browser itu. Selanjutnya gunakan alamat biasa di port 6880. Untuk menampilkan ulang tautan pada browser baru atau setelah rotasi token, tersedia perintah opsional `sudo bash ALL-AI --ariang-link`.
 
 Perintah memeriksa alamat lokal, template Nginx, hash UI dan jawaban aria2.getVersion sebelum membuat tautan [Command API](https://ariang.mayswind.net/command-api.html). Backend tetap di loopback. Untuk bind 127.0.0.1 gunakan browser lokal atau tunnel SSH port 6880.
 

@@ -175,8 +175,6 @@ def summary(app, args, results):
     print("\nHasil per modul")
     for name, value in results.items():
         print(name, value)
-    if results.get("ariang") == "selesai":
-        print("Koneksi pertama AriaNg: sudo bash ALL-AI --ariang-link (tautan pribadi)")
     retry = [name for name, result in results.items() if result != "selesai"]
     if retry:
         print("Lanjutkan setelah memperbaiki penyebab: bash ALL-AI --install", *retry)
@@ -934,6 +932,7 @@ def install(app, options):
             app.capacity.TEST_LOW_RAM = False
         args.secrets.clear()
         summary(app, args, results)
+    app.ariang_link.after_install(app, results)
     if results and any(v.startswith("ditunda") for v in results.values()) and not any(
             v.startswith("gagal") for v in results.values()):
         print("Ada tahapan tertunda. Gunakan daftar perintah di atas.")
