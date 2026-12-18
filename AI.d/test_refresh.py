@@ -84,29 +84,23 @@ class Maintenance(unittest.TestCase):
             cmd.assert_not_called()
 
     def test_apt_simulation_and_repeat(self):
-        with patch.object(emmc_guard, "safe_tree", return_value=True), patch.object(r, "CACHE", self.dir), patch.object(
-            r, "mounts", return_value=set()
-        ), patch.object(r, "cache_large", return_value=True), patch.object(
-            r, "cmd"
-        ) as cmd:
-            cmd.side_effect = ["Auto='7'"]
+        import storage_policy as policy
+        with patch.object(emmc_guard, "safe", return_value=True), patch.object(
+            policy, "package_index", return_value=("idx",)
+        ), patch.object(policy, "clean_archives") as purge, patch.object(
+            r, "cache_large", return_value=True
+        ), patch.object(r, "cmd") as cmd:
+            cmd.side_effect = ["Auto='7'", "", "Del foo 1.0 [2 kB]", "", "Del foo 1.0 [2 kB]", "", ""]
             r.clean(self.cfg, 1, set(), False, [])
             self.assertEqual(cmd.call_count, 1)
-            cmd.reset_mock()
-            cmd.side_effect = ["", "Del package"]
             r.clean(self.cfg, 1, set(), True, [])
-            self.assertIn("-s", cmd.call_args.args)
-            cmd.reset_mock()
-            cmd.side_effect = ["", "Del package", "ok", "", ""]
+            purge.assert_not_called()
             r.clean(self.cfg, 1, set(), False, [])
             r.clean(self.cfg, 1, set(), False, [])
-            writes = [
-                c
-                for c in cmd.call_args_list
-                if c.args[0] == "apt-get" and "-s" not in c.args
-            ]
-            self.assertEqual(len(writes), 1)
-            self.assertEqual(writes[0].args[-1], "autoclean")
+            purge.assert_called_once_with({("foo", "1.0")}, ("idx",))
+            for item in cmd.call_args_list:
+                if item.args[0] == "apt-get":
+                    self.assertIn("-s", item.args)
 
     def test_recover_opt_in(self):
         units = {
@@ -165,8 +159,8 @@ class Maintenance(unittest.TestCase):
     def test_non_emmc_skips_real_cleanup(self):
         import storage_policy
         with patch.object(emmc_guard, "safe_tree", return_value=False), patch.object(
-            storage_policy.sp, "run"
-        ) as run, patch.object(storage_policy.shutil, "rmtree") as remove, patch.object(
+            subprocess, "run"
+        ) as run, patch.object(emmc_guard, "remove_entry") as remove, patch.object(
             storage_policy, "node_build_running", return_value=False
         ), patch.object(storage_policy, "NODE_CACHES", (self.dir,)):
             self.assertIn("dilewati", storage_policy.finish_apt())
@@ -211,7 +205,7 @@ class Maintenance(unittest.TestCase):
         ), patch.object(
             r, "clean"
         ) as clean:
-            notes, alerts = r.inspect(self.cfg, False)
+            notes, alerts, blocked = r.inspect(self.cfg, False)
             clean.assert_not_called()
             self.assertIn("Mount unduhan tidak terdeteksi", alerts)
             self.assertIn("Jadwal REFRESH lain terdeteksi, hanya pantau", alerts)
@@ -255,7 +249,7 @@ class Maintenance(unittest.TestCase):
         ), patch.object(
             r, "config", return_value=self.cfg
         ), patch.object(
-            r, "inspect", return_value=(["OK"], [])
+            r, "inspect", return_value=(["OK"], [], False)
         ) as check, patch.object(
             app, "apt"
         ) as apt, patch.object(

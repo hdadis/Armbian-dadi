@@ -134,6 +134,9 @@ def build(out=OUT, sources=SOURCES, rules=None, force=False):
                 source.unlink()
                 if raw.stat().st_size > 128 * MIB:
                     raise ValueError("Gabungan filter melampaui batas 128 MiB")
+        # Leave room for sorted output and temporary runs, in addition to root reserve.
+        if shutil.disk_usage(folder).free < 768 * MIB + 3 * raw.stat().st_size + 64 * MIB:
+            raise ValueError("Cadangan eMMC terlalu rendah untuk sort filter")
         with result.open("wb") as dest:
             sp.run(["/usr/bin/sort", "-u", "-S", "16M", "--parallel=1",
                     "-T", str(folder), str(raw)], stdout=dest, check=True,
@@ -187,7 +190,8 @@ def install(app):
                        "nginx" if SITE.is_file() else None)
     plan = app.Plan()
     plan.add(SITE, NGINX)
-    plan.add(LIB / "adguard_filters.py", Path(__file__).read_bytes())
+    plan.managed(LIB / "adguard_filters.py", Path(__file__).read_bytes(),
+                 prior=("e68e0580a23f4e4b107e6e1c3f55f076a790f75df420ede805d9d0e199f1a5af",))
     plan.add(LIB / "allowlist.txt", Path(__file__).with_name("allowlist.txt").read_bytes())
     plan.add("/etc/all-ai/adguard-leases.json",
              Path(__file__).with_name("adguard-leases.json").read_bytes(), 0o600)

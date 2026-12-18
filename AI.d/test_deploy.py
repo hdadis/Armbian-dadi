@@ -92,7 +92,7 @@ class Guided(unittest.TestCase):
 
     def test_declined_switch_no_side_effect(self):
         fake = Mock()
-        fake.capture.side_effect = ["active", "enabled", "inactive"]
+        fake.capture.side_effect = ["active", "enabled", "inactive", "disabled"]
         fake.credentials.yes.return_value = False
         with self.assertRaises(d.Pending):
             d.switch_bot(fake, True)
@@ -100,7 +100,7 @@ class Guided(unittest.TestCase):
 
     def test_failed_switch_restores_legacy(self):
         fake = Mock()
-        fake.capture.side_effect = ["active", "enabled", "inactive"]
+        fake.capture.side_effect = ["active", "enabled", "inactive", "disabled"]
         with patch.object(d, "ensure", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 d.switch_bot(fake, True)
@@ -109,7 +109,8 @@ class Guided(unittest.TestCase):
             [
                 call("systemctl", "disable", "armbianbot.service"),
                 call("systemctl", "stop", "armbianbot.service"),
-                call("systemctl", "disable", "--now", "ai-monitor.service"),
+                call("systemctl", "stop", "ai-monitor.service"),
+                call("systemctl", "disable", "ai-monitor.service"),
                 call("systemctl", "enable", "armbianbot.service"),
                 call("systemctl", "start", "armbianbot.service"),
             ],
@@ -235,10 +236,13 @@ class Guided(unittest.TestCase):
             fake.run.side_effect = command
             with patch.object(d, "ensure"), patch.object(d.os, "listxattr", return_value=[]), \
                  patch.object(Path, "stat", wraps=None, autospec=True) as st:
-                st.side_effect = lambda p, *a, **kw: os.stat(p, *a, **kw)
+                def owner(p, *a, **kw):
+                    info = os.stat(p, *a, **kw)
+                    if p == path:
+                        return Mock(st_uid=0, st_gid=info.st_gid, st_mode=info.st_mode)
+                    return info
+                st.side_effect = owner
                 with patch.object(d.os, "getuid", return_value=0):
-                    if os.stat(path).st_uid != 0:
-                        self.skipTest("CUPS root ownership guard")
                     with self.assertRaises(ValueError):
                         d.cups_lan(fake, path)
             self.assertEqual(path.read_bytes(), b"original")
@@ -412,7 +416,7 @@ class Guided(unittest.TestCase):
 
     def test_telegram_dependencies(self):
         self.assertEqual(
-            set(app.packages(["telegram"])), {"python3", "ca-certificates", "hostname"}
+            set(app.packages(["telegram"])), {"python3", "ca-certificates", "hostname", "libnss-systemd", "arp-scan", "python3-yaml"}
         )
         self.assertFalse(hasattr(d, "denah"))
         plan = app.Plan()
@@ -742,9 +746,10 @@ class OwnerBot(unittest.TestCase):
 
         with patch.object(bot, "RUNTIME", self.root), patch.object(
             bot.time, "sleep"
-        ) as sleep, patch.object(bot, "refresh_alerts", return_value=()):
+        ) as sleep, patch.object(bot, "request", return_value="OK") as work, patch.object(bot, "refresh_alerts", return_value=()):
             with self.assertRaises(KeyboardInterrupt):
                 bot.poll(api, 1)
+            work.assert_called_once_with("clean")
             self.assertEqual((self.root / "ready").read_text(), str(os.getpid()))
             sleep.assert_called_once_with(5)
 
@@ -846,7 +851,7 @@ class OwnerBot(unittest.TestCase):
         ), patch.object(
             refresh, "config", return_value=cfg
         ), patch.object(
-            refresh, "inspect", return_value=(["ok"], [])
+            refresh, "inspect", side_effect=lambda *a: (["ok"], [], False)
         ) as inspect, patch.object(
             refresh, "publish"
         ) as publish:

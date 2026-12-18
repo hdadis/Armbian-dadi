@@ -52,9 +52,9 @@ class Health(Fixture):
             r,
             "inspect",
             side_effect=[
-                (["cpu"], []),
-                (["full"], ["Suhu HDD tinggi sda"]),
-                (["cpu"], []),
+                (["cpu"], [], False),
+                (["full"], ["Suhu HDD tinggi sda"], False),
+                (["cpu"], [], False),
             ],
         )
         r.scheduled(True)
@@ -240,6 +240,7 @@ class Health(Fixture):
         self.assertEqual(recover.call_count, 1)
 
     def test_log_guard(self):
+        self.mock(r.emmc_guard, "safe", return_value=True)
         directory = self.root / "logs"
         self.mock(r, "LOGDIR", directory)
         self.mock(r, "RULE", app.HERE / "refresh.logrotate")
@@ -285,7 +286,7 @@ class Health(Fixture):
         self.mock(r, "cmd", side_effect=sp.TimeoutExpired("systemctl", 30))
         writes = [self.mock(r, name) for name in ("clean", "rotate", "recover")]
         for light in (False, True):
-            _, alerts = r.inspect(
+            _, alerts, _ = r.inspect(
                 {**self.cfg, "recover": {"nginx"}}, False, light=light
             )
             self.assertIn("Gagal nginx", alerts)
@@ -306,6 +307,7 @@ class Health(Fixture):
         self.mock(r, "config", return_value={**self.cfg, "interval_hours": 8})
         files = {}
         self.mock(app, "current", side_effect=lambda p: files.get(Path(p)))
+        self.mock(app, "attributes", return_value=[0o600, 0, 0])
         commits = []
 
         def stage(plan):

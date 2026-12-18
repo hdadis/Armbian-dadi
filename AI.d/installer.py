@@ -92,7 +92,11 @@ def capture(*args, optional=False):
 
 
 def run(*args):
-    sp.run(args, check=True)
+    # Never interrupt a vendor or dpkg transaction mid-install.
+    if args[0] in ("systemctl", "mount", "umount"):
+        sp.run(args, check=True, timeout=180 if args[0] == "systemctl" else 60)
+    else:
+        sp.run(args, check=True)
 
 
 def version():
@@ -230,25 +234,40 @@ def trusted(p):
             )
 
 
+def attributes(path):
+    s = path.lstat()
+    return [stat.S_IMODE(s.st_mode), s.st_uid, s.st_gid]
+
+
+def unchanged(row):
+    p = Path(row["path"])
+    trusted(p.parent)
+    actual = digest(current(p))
+    attrs = attributes(p) if actual is not None else None
+    if actual == row["old"] and (attrs is None or attrs == row["attrs"]):
+        return True
+    need(actual == row["new"] and (attrs is None or attrs == row.get("applied", attrs)),
+         f"File atau izin berubah, tinjau manual: {p}")
+    return False
+
+
 def rollback(folder):
     rows = json.loads((folder / "manifest").read_text())
     for row in rows:
         p = Path(row["path"])
-        trusted(p.parent)
-        need(
-            digest(current(p)) in (row["new"], row["old"]),
-            f"File berubah, tinjau manual: {p}",
-        )
+        unchanged(row)
         if row["old"]:
             need(
                 digest((folder / row["key"]).read_bytes()) == row["old"], "Backup rusak"
             )
     for row in reversed(rows):
         p = Path(row["path"])
-        if digest(current(p)) == row["old"]:
+        if unchanged(row):
             continue
         if row["old"]:
-            atomic(p, (folder / row["key"]).read_bytes(), *row["attrs"])
+            backup = (folder / row["key"]).read_bytes()
+            need(digest(backup) == row["old"], "Backup rusak")
+            atomic(p, backup, *row["attrs"])
         else:
             p.unlink()
     print("Konfigurasi dipulihkan", folder.name)
@@ -257,6 +276,7 @@ def rollback(folder):
 class Plan:
     def __init__(self):
         self.files = {}
+        self.original_attrs = {}
         self.checks = []
 
     def add(self, path, data, mode=0o644, replace=False):
@@ -267,9 +287,12 @@ class Plan:
             data = data.encode()
         need(p not in self.files, "Tujuan ganda")
         if old == data:
-            return
+            if old is None or mode not in (0o600, 0o700) or not (attributes(p)[0] & ~mode):
+                return
+            replace = True
         need(old is None or replace, f"Konfigurasi sudah ada, tidak ditimpa: {p}")
         need(old is None or p.stat().st_uid == os.getuid(), f"Pemilik bukan root: {p}")
+        self.original_attrs[p] = attributes(p) if old is not None else None
         self.files[p] = (old, data, mode)
 
     def managed(self, path, data, mode=0o644, prior=()):
@@ -294,6 +317,7 @@ class Plan:
             attrs = [mode, 0, 0]
             if old is not None:
                 s = p.stat()
+                need(attributes(p) == self.original_attrs[p], f"Izin berubah: {p}")
                 need(not os.listxattr(p), f"ACL/xattr, tinjau manual: {p}")
                 attrs = [stat.S_IMODE(s.st_mode), s.st_uid, s.st_gid]
                 atomic(folder / str(i), old, 0o600)
@@ -302,6 +326,9 @@ class Plan:
                     key=str(i),
                     path=str(p),
                     attrs=attrs,
+                    applied=[mode if old is None else attrs[0] & mode,
+                             attrs[1] if old is not None else os.getuid(),
+                             attrs[2] if old is not None else os.getegid()],
                     old=digest(old),
                     new=digest(data),
                 )
@@ -316,11 +343,11 @@ class Plan:
                     exist_ok=True,
                 )
                 trusted(p.parent)
-                need(digest(current(p)) == row["old"], f"Berubah: {p}")
+                need(unchanged(row), f"Berubah: {p}")
                 if self.files[p][1] is None:
                     p.unlink()
                 else:
-                    atomic(p, self.files[p][1], *row["attrs"])
+                    atomic(p, self.files[p][1], *row["applied"])
             self.validate()
             if any(
                 str(p).startswith(SYSTEM) or str(p) == "/etc/fstab" for p in self.files
@@ -821,7 +848,7 @@ def modules(plan, args, names, busy):
                     getattr(args, "reduce_cache", False),
                     combined=getattr(args, "combined_filters", False),
                 ),
-                replace=True,
+                mode=0o600, replace=True,
             )
             adguard_filters.lease_plan(sys.modules[__name__], plan, args, raw)
             plan.checks.append(
@@ -1035,7 +1062,8 @@ def modules(plan, args, names, busy):
                    digest((HERE / "actions-ready-v1.txt").read_bytes())),
         )
         plan.managed(monitor.parent / "adguard_clean.py", (HERE / "adguard_clean.py").read_bytes(),
-                     prior=(digest((HERE / "adguard-clean-v1.txt").read_bytes()),
+                     prior=("cf52b24c0171a57c3ecdbefdabf8c72858e8656207aeef4074616ded40adfd1a",
+                   digest((HERE / "adguard-clean-v1.txt").read_bytes()),
                             digest((HERE / "adguard-clean-emmc-v1.txt").read_bytes()),
                             digest((HERE / "adguard-clean-isolated-v1.txt").read_bytes()),))
         refresh_files(plan)
@@ -1350,7 +1378,11 @@ def shinobi(apply, approved=None, test=False):
     for port in (3306, 8080):
         localdns.check(busy, "*", port, ("tcp",))
     need(
-        not Path("/var/lib/mysql/mysql").exists(),
+        not any(os.path.lexists(path) for path in
+                ("/var/lib/mysql", "/etc/mysql/mariadb.conf.d/50-server.cnf", "/etc/my.cnf", "/run/mysqld"))
+        and not any(installed(pkg) for pkg in ("mariadb-server", "mysql-server"))
+        and not capture("systemctl", "list-unit-files", "--no-legend",
+                        "mariadb*.service", "mysql*.service", "mysqld*.service"),
         "Shinobi: database atau port aktif, tinjau manual",
     )
     need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")
@@ -1539,7 +1571,8 @@ def refresh_files(plan):
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
         prior=(
-            "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
+            "9315a895c69a130a3df50ed73b46c800f538b0d6fcf09f713b79fbfc64c26a0b",
+                   "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
             "ef2fd56d3c09e95adead6a091d89d6b9fa0a6a0b10ce58439285964425094b13",
             "13aa254c3fe8a83f80771dd96801469a771cc33d7cc4105c7bb74b7b1098455d",
@@ -1568,9 +1601,11 @@ def refresh_files(plan):
     plan.managed("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755,
                  prior=(digest((HERE / "refresh-wrapper-v1.txt").read_bytes()),))
     plan.managed("/usr/local/share/all-ai/storage_policy.py", (HERE / "storage_policy.py").read_bytes(),
-                 prior=(digest((HERE / "storage-policy-full-v1.txt").read_bytes()),
+                 prior=("967a7c544c7b93fa1a7aac7d89addd838e126a9c96584a5d365fd1c2db52bfd3",
+                   digest((HERE / "storage-policy-full-v1.txt").read_bytes()),
                         digest((HERE / "storage-policy-clean-v1.txt").read_bytes()),))
-    plan.add("/usr/local/share/all-ai/emmc_guard.py", (HERE / "emmc_guard.py").read_bytes())
+    plan.managed("/usr/local/share/all-ai/emmc_guard.py", (HERE / "emmc_guard.py").read_bytes(),
+                 prior=("9f898e1ef03cc3ede616c976c72a18db74813db9435d393208a32c26941550af",))
     plan.checks.append(["/bin/bash", "-n", "/usr/local/bin/refresh"])
 
 
@@ -1779,7 +1814,7 @@ def main():
         else:
             refresh.low_priority()
             settings = refresh.config(HERE / "refresh.conf")
-            notes, alerts = refresh.inspect(settings, args.dry_run)
+            notes, alerts, _ = refresh.inspect(settings, args.dry_run)
             print(*notes, sep="\n")
             for item in alerts:
                 print("Peringatan:", item)

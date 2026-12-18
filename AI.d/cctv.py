@@ -75,10 +75,8 @@ def validate_config():
         isinstance(path, str) and path.rstrip("/") in ("__DIR__/videos", str(TARGET)),
         "videosDir kustom, tinjau manual",
     )
-    if settings.get("addStorage"):
-        print(
-            "Periksa tujuan alternatif kamera. Pengaman hanya untuk videosDir standar."
-        )
+    require(not settings.get("addStorage"),
+            "addStorage kustom, tinjau tujuan rekaman sebelum mengaktifkan kamera")
 
 
 def protected():
@@ -188,7 +186,8 @@ def migrate(app, plan):
     plan.managed(
         script,
         Path(__file__).read_bytes(),
-        prior=("ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",
+        prior=("9cbab1f039bab3c2b1c0708ba3c7a9eb3f028158fd58175e8fc8ab36cbc4fdb4",
+               "ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",
                hashlib.sha256(Path(__file__).with_name("cctv-test-v1.txt").read_bytes()).hexdigest()),
     )
     plan.managed(path, unit("trusted"), prior=(hashlib.sha256(raw).hexdigest(),))
@@ -230,7 +229,8 @@ def setup(app, uuid, approved=None, test=False):
         plan.managed(
             "/usr/local/share/all-ai/cctv.py",
             Path(__file__).read_bytes(),
-            prior=("ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",
+            prior=("9cbab1f039bab3c2b1c0708ba3c7a9eb3f028158fd58175e8fc8ab36cbc4fdb4",
+               "ab725f285bd372176e2fde9c9d8057354be2fcae2f44d25e581498a4a9c3e660",
                hashlib.sha256(Path(__file__).with_name("cctv-test-v1.txt").read_bytes()).hexdigest()),
         )
         plan.add(path, unit("trusted" if dynamic else uuid, test))

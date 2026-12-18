@@ -4,6 +4,12 @@ Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap 
 
 Jalankan **`sudo bash ALL-AI --install`** dari checkout ini untuk memasang atau melanjutkan profil lengkap. Satu wizard di awal mengumpulkan isian yang belum tersedia. Untuk mengubah nilai tersimpan, gunakan [pusat kredensial](#pusat-kredensial) dengan `sudo bash ALL-AI --credentials`.
 
+## Rekonstruksi setelah audit 94dc7bc
+
+Versi ini dibangun ulang dari temuan audit. Hasil 260 tes versi lama tidak berlaku. Uji lokal memakai Python 3.13 pada x86-64. Pengujian ARM64, reboot, rekaman Shinobi, pemulihan MariaDB, pemakaian RAM dan ketahanan listrik masih diperlukan. Jangan gunakan satu-satunya HDD berisi rekaman untuk uji instalasi. Samba tetap memberi akun terpilih akses tulis ke seluruh volume terdaftar. Gunakan media uji kosong. Tanpa media, modul yang memerlukannya akan tertunda.
+
+Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
+
 ## Profil FiberHome HG680P
 
 Ada dua unit uji S905X empat inti Cortex-A53 dengan Armbian 24 Jammy ARM64. Unit 1 GB melaporkan 803 MiB RAM dan root tersisa 4263 MiB. Unit 2 GB melaporkan 1,8 GiB RAM, root ext4 6,8 GiB dengan sisa 2,7 GiB dan HDD NTFS di /mnt/External. Lihat [anggaran per aplikasi dan batas uji](REPORT.md#fiberhome-hg680p). Tidak ada perubahan kernel, DTB, bootloader, governor atau ukuran ZRAM.
@@ -147,10 +153,10 @@ Sumber dan indeks APT vendor dapat disiapkan lebih awal agar simulasi `apt-get -
 | Komponen | Perilaku instalasi terpandu |
 |---|---|
 | Drive | [Automount USB](#automount-usb-dan-melanjutkan-instalasi) memakai daftar UUID dan mempertahankan mount aktif. |
-| Unbound dan AdGuard | Unbound lokal diuji lebih dahulu. AdGuard Home ARM64 v1.0.2 memakai rilis resmi dan SHA-256 tetap. Instalasi baru memakai akun wizard awal, panel pada IP bind port 3000, DNS port 53 dan DHCP nonaktif. Pertahankan DHCP lama. Filter dan pengecualian opsional melalui `--blocklists` dan `--exceptions`. Tinjau AI.d/allowlist.txt. |
+| Unbound dan AdGuard | Unbound lokal diuji lebih dahulu. AdGuard Home ARM64 v1.0.2 memakai rilis resmi dan SHA-256 tetap. Instalasi baru memakai akun wizard awal, panel pada IP bind port 3000, DNS port 53 dan DHCP nonaktif. Pertahankan DHCP lama. Instalasi baru memakai filter gabungan. Saat migrasi, pertahankan kebijakan lama secara default. Filter dan pengecualian tambahan melalui `--blocklists` dan `--exceptions`. Tinjau AI.d/allowlist.txt. |
 | Samba | Akun pilihan wizard dan direktori Bersama di HDD. Izin pohon data lama tetap. |
 | MOCP | Jika PulseAudio tersedia, pertahankan. Bila tidak ada penyedia Pulse, sertakan PipeWire-Pulse dan WirePlumber. Buka sesi pengguna baru, pilih sink tanpa filter pitch, hentikan pemutar lama saat aman dan jalankan `mocp` atau `moc432`. Wrapper lokal hanya dibuat jika nama kosong. `/usr/bin/mocp` tetap tersedia. |
-| Printer | CUPS dan Avahi diaktifkan. Instalasi otomatis mengaktifkan administrasi dan sharing printer pada jaringan lokal dengan `cupsctl --remote-admin --share-printers --no-remote-any`, mencadangkan cupsd.conf, serta menambahkan akun Linux terpilih ke lpadmin. Gunakan `--user NAMA_AKUN` untuk memilih akun dan `--jetdirect` untuk USB yang tidak dikuasai CUPS. Batasi port 631 ke LAN tepercaya dengan firewall; jangan teruskan ke internet. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
+| Printer | CUPS dan Avahi diaktifkan. Instalasi otomatis mengaktifkan administrasi dan sharing printer pada jaringan lokal dengan `cupsctl --remote-admin --share-printers --no-remote-any`, mencadangkan cupsd.conf, serta menambahkan akun Linux terpilih ke lpadmin hanya dengan opsi --lpadmin. Gunakan `--user NAMA_AKUN` untuk memilih akun dan `--jetdirect` untuk USB yang tidak dikuasai CUPS. Batasi port 631 ke LAN tepercaya dengan firewall; jangan teruskan ke internet. Untuk scanner LAN, contoh `--install printer --bind 192.168.18.2 --saned-lan 192.168.18.0/24` jika sesuai jaringan. Periksa firewall dan driver lokal. |
 | Nginx dan NES | Situs pertama mendapat halaman awal bila /var/www/website belum ada. Jika memakai `--webroot /home/USER/website`, periksa akses www-data. Untuk NES sediakan ROM dan BIOS sendiri. Daftar 58 permainan tidak menyertakan file game. |
 | Downloader | Aria2 RPC lokal menyimpan sesi privat di /var/lib/ai-aria2. AriaNg AllInOne 1.3.15 memakai hash rilis tetap. Perintah yt, ytmp3, ytm4a dan ytlog dipasang jika nama tersedia. Log tugas latar belakang ada di disk tujuan. |
 | Speedtest | Gunakan paket vendor, lalu pilih sendiri apakah ingin menjalankan pengukuran dan membaca lisensi. |
@@ -170,10 +176,10 @@ Gunakan token dari BotFather milik bot yang ingin dipertahankan. Rotasi jika tok
 | `/ipaddress` | IP lokal dan detail IP publik, wilayah, zona waktu, ISP dan AS lewat HTTPS ke ipwho.is saat diminta. IP lokal tetap ditampilkan jika koneksi gagal. |
 | `/status` | Uptime, suhu jika tersedia, beban, RAM dan ruang disk root. |
 | `/devices` | IP, nama dan MAC dari lease DHCP lokal yang didukung dan cache ARP. Daftar pasif dapat berisi perangkat yang sudah offline atau melewatkan perangkat tanpa catatan. |
-| `/clean` | Jalankan REFRESH adaptif segera dengan ambang dan perlindungan yang sama seperti timer. Baca bagian REFRESH untuk batas pembersihan. |
+| `/clean` | Menjalankan REFRESH dan pembersihan manual arsip APT, cache build Node, log kueri, statistik dan cache DNS AdGuard bila API lokal disetel. Memulai ulang DNS. Indeks APT dipertahankan. |
 | `/restartservices` | Mulai ulang smbd dan cups saja, termasuk jika sedang berhenti. Pastikan tidak ada transfer atau pekerjaan cetak. Hasil dilaporkan per layanan. |
 
-Hanya pesan langsung di chat pribadi dengan ID pengirim dan ID chat yang sama dengan ID pemilik diterima. Gunakan perintah persis seperti di atas tanpa argumen. Pesan terusan, grup, alias lama dan pesan berumur lebih dari dua menit diabaikan. Untuk pembersihan atau restart, ketuk **Jalankan** atau **Batal** dalam 60 detik. Permintaan baru menggantikan konfirmasi sebelumnya. Tombol terikat ke pesan dan hanya berlaku sekali.
+Hanya pesan langsung di chat pribadi dengan ID pengirim dan ID chat yang sama dengan ID pemilik diterima. Gunakan perintah persis seperti di atas tanpa argumen. Pesan terusan, grup, alias lama dan pesan berumur lebih dari dua menit diabaikan. **Perintah langsung tanpa konfirmasi.** Tombol lama diabaikan. Saat jadwal bentrok atau pemeriksaan jadwal gagal, /clean hanya memantau dan tidak memulai ulang DNS.
 
 Untuk memperbarui versi pratinjau, jalankan dari checkout baru yang sudah ditinjau.
 
@@ -298,7 +304,8 @@ Instalasi terpandu melengkapi iproute2 dan logrotate, mempertahankan konfigurasi
 |---|---|
 | `ai-health.timer` | Sekitar 2 menit setelah aktivasi, lalu tiap 15 menit dengan toleransi 30 detik. Cek CPU, suhu, throttling, memori, ruang root, layanan, jadwal dan mount. Tanpa APT, logrotate atau pemeriksaan disk eksternal. Batas waktu 60 detik. |
 | `ai-refresh.timer` | Sekitar 9 menit setelah aktivasi, lalu tiap 6 jam dengan toleransi satu menit. Pemeriksaan lengkap termasuk disk, log dan cache paket. Batas waktu 180 detik. |
-| `refresh` atau Telegram `/clean` | Pemeriksaan lengkap segera dengan perlindungan yang sama. Tidak menggeser jadwal otomatis. Telegram memerlukan konfirmasi. |
+| `ai-full-clean.timer` | Setiap hari 02.31 WIB, tanpa susulan bila terlewat. Selain pemeriksaan adaptif, FULL membersihkan arsip paket .deb di eMMC. Indeks dan cache Node tetap ada. |
+| `refresh` atau Telegram `/clean` | Pemeriksaan lengkap segera dengan perlindungan yang sama. Tidak menggeser jadwal otomatis. Telegram juga menjalankan pembersihan manual di atas tanpa konfirmasi. |
 | `refresh --dry-run` | Pemeriksaan dan simulasi tanpa start layanan, rotasi atau pembersihan. Dapat mengirim kueri DNS lokal dan pemeriksaan layanan baca saja. |
 
 Sesudah pemasangan, `refresh` tersedia di `/usr/local/bin` dari direktori mana pun jika direktori tersebut ada di PATH. Akun biasa memerlukan sudo. Perintah `sudo bash ALL-AI --apply refresh` memakai versi kode dalam checkout. Terminal, bot dan timer menjalankan fungsi `inspect` di `refresh.py`. Kunci nonblokir `/run/all-ai.lock` mencegah operasi paralel. Timer yang bertabrakan melewati siklus itu. Kedua unit memakai Nice 15 dan kelas I/O idle. Tidak ada reboot, upgrade paket, drop_caches atau restart rutin.
@@ -306,8 +313,8 @@ Sesudah pemasangan, `refresh` tersedia di `/usr/local/bin` dari direktori mana p
 ```bash
 sudo nano /etc/all-ai/refresh.conf
 refresh --dry-run
-systemctl list-timers --all ai-health.timer ai-refresh.timer
-sudo journalctl -u ai-health.service -u ai-refresh.service -n 30 --no-pager
+systemctl list-timers --all ai-health.timer ai-refresh.timer ai-full-clean.timer
+sudo journalctl -u ai-health.service -u ai-refresh.service -u ai-full-clean.service -n 30 --no-pager
 sudo cat /run/all-ai-health.json /run/all-ai-maintenance.json
 ```
 
@@ -318,7 +325,7 @@ Laporan terakhir disimpan di RAM sesudah siklus pertama. Waktu menggunakan detik
 * `ram_pct=15` memperingatkan bila MemAvailable di bawah 15% RAM, dengan batas bawah `min_ram_mib=96` MiB dan batas atas 20% total. Swap diperingatkan mulai 90% penggunaan. CPU tinggi memerlukan sampel pemakaian sedikitnya 95% dan load 15 menit setidaknya sejumlah CPU logis.
 * `disk_pct=10` memberi peringatan di bawah 10% kapasitas, dibatasi 16 GiB. Ruang eksternal diperiksa hanya pada HDD lokal yang dikenali di `/mnt/External`, termasuk ntfs, ntfs3 dan fuseblk. Saat idle atau bila status tidak diketahui, pembacaan kapasitas dan suhu HDD dilewati. Data tulis berasal dari statistik kernel. Kode umur eMMC 9–11 atau pre-EOL 2–3, suhu awal `temp_warn_c=75`, suhu tinggi `temp_high_c=80` dan HDD aktif 55 °C memicu peringatan bila tersedia. Periksa spesifikasi papan. Indikator cpufreq cooling dan penghitung throttling bergantung driver. Tidak ada uji tulis atau pemaksaan SMART.
 * `autoclean=yes` hanya membersihkan paket usang setelah simulasi APT menemukan kandidat, root di bawah `min_free_mib=2048` MiB dan cache mencapai `min_cache_mib=128` MiB. Lewati bila cache berada di mount terpisah, ada symlink, indeks tidak tersedia atau APT sudah punya jadwal pembersihan. Tidak menghapus unduhan, ROM, rekaman, playlist atau basis data.
-* Logrotate hanya menangani `/var/log/all-ai/maintenance.log` milik ALL-AI dengan aturan privat, ukuran 256 KiB dan empat arsip. Hanya tindakan tertentu pada pemeliharaan lengkap yang ditulis. Direktori tanpa penanda kepemilikan, symlink dan mount terpisah dilewati atau ditolak. Pengecualian khusus /var/log pada perangkat ZRAM terverifikasi. Peringatan saat ruang bebas 20% atau kurang, hentikan penulisan log privat di bawah 5 MiB. Log Nginx hanya memicu peringatan pada 5 MiB di ZRAM atau `nginx_log_mib=64` MiB di root. Rotasi aplikasi tetap mengikuti kebijakan distro.
+* Logrotate hanya menangani `/var/log/all-ai/maintenance.log` milik ALL-AI dengan aturan privat, ukuran 256 KiB dan empat arsip. Hanya tindakan tertentu pada pemeliharaan lengkap yang ditulis. Direktori tanpa penanda kepemilikan, symlink dan mount terpisah dilewati atau ditolak. Rotasi privat dilewati pada ZRAM. Peringatan saat ruang bebas 20% atau kurang, hentikan penulisan log privat di bawah 5 MiB. Log Nginx hanya memicu peringatan pada 5 MiB di ZRAM atau `nginx_log_mib=64` MiB di root. Rotasi aplikasi tetap mengikuti kebijakan distro.
 * `dns_check=yes` memeriksa jawaban DNS lokal pada 53 dan 5335 bila aktif. Pemeriksaan lain sesuai layanan dan alat yang tersedia mencakup status backend Tailscale, respons HEAD situs loopback Nginx ALL-AI, scheduler CUPS lokal, ping internal smbd dan kecocokan PID siap bot. Tes yang gagal tidak menyebabkan restart layanan aktif.
 * `recover=` kosong secara bawaan. Contoh `recover=nginx,unbound`. Pilihan lain hanya AdGuardHome, ai-monitor dan ai-cloudflared. Kedua siklus dan mode manual hanya dapat memulai unit enabled yang masih failed sesudah pemeriksaan ulang. Maksimal satu percobaan per siklus, jeda satu jam, dua percobaan per unit dalam jendela 24 jam selama boot yang sama. Percobaan gagal juga dihitung. Batas systemd dan konflik bot berstatus 78 dihormati. Riwayat tersimpan di /run/all-ai-recovery.json.
 * `telegram=no` dapat diubah menjadi yes untuk mengirim perubahan peringatan kepada pemilik. Bot yang sudah aktif memeriksa laporan tiap lima menit. Lima menu tetap sama.
@@ -332,8 +339,8 @@ Pemeriksaan mencakup crontab root, /etc/crontab, direktori cron standar dan nama
 Cadangan jadwal disimpan di `/var/backups/all-ai/schedule-…` dengan izin privat. Bila aktivasi gagal, installer mencoba memulihkan status timer dan crontab tanpa menimpa edit bersamaan. Periksa pesan kegagalan dan cadangan. Untuk membatalkan secara manual, hentikan kedua timer baru dan tunggu layanan yang berjalan selesai.
 
 ```bash
-sudo systemctl disable --now ai-health.timer ai-refresh.timer
-systemctl is-active ai-health.service ai-refresh.service
+sudo systemctl disable --now ai-health.timer ai-refresh.timer ai-full-clean.timer
+systemctl is-active ai-health.service ai-refresh.service ai-full-clean.service
 ```
 
 Pulihkan transaksi file lewat `sudo bash ALL-AI --rollback tx-ID` sesuai urutan terbalik. Periksa `timers.txt` dan pulihkan hanya status sebelumnya. Bila crontab dimigrasikan, bandingkan `root.crontab` dengan `sudo crontab -l`. Gunakan `sudo crontab -e` untuk mengembalikan hanya baris yang disetujui. Jangan aktifkan jadwal lama dan baru bersamaan. Rollback file tidak memulihkan cache usang, arsip log, perubahan crontab atau status runtime.

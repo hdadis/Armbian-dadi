@@ -149,6 +149,8 @@ class Install(unittest.TestCase):
     def read(self, *cmd, **kwargs):
         if cmd[0] == "ss":
             return self.ss
+        if cmd[:2] == ("systemctl", "is-enabled"):
+            return "enabled"
         if cmd[:2] == ("systemctl", "is-active"):
             return "active" if cmd[2] in self.units else "inactive"
         if cmd[:2] == ("apt-get", "-s"):
@@ -198,7 +200,7 @@ class Install(unittest.TestCase):
                 self.units.discard(cmd[2])
             elif cmd[1] == "start":
                 self.units.add(cmd[2])
-        elif cmd != ("apt-get", "update"):
+        elif cmd != ("apt-get", "-o", "APT::Update::Error-Mode=any", "update"):
             raise AssertionError(cmd)
 
     def test_803_mib_preflight_and_repeat(self):

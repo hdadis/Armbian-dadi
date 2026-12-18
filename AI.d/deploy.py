@@ -50,6 +50,9 @@ def active(app, name):
 
 def ensure(app, name, changed=False, reload=False):
     if active(app, name):
+        state = app.capture("systemctl", "is-enabled", name, optional=True)
+        if state in ("disabled", "enabled-runtime"):
+            app.run("systemctl", "enable", name)
         if changed:
             app.run("systemctl", "reload" if reload else "restart", name)
     else:
@@ -212,7 +215,7 @@ def activate_dns(app, unit, tx, was_active, verify):
             app.run("systemctl", "restart", unit)
         app.need(active(app, unit), "Layanan belum aktif: " + unit)
         verify(app)
-        if not was_active:
+        if not was_active or app.capture("systemctl", "is-enabled", unit, optional=True) in ("disabled", "enabled-runtime"):
             app.run("systemctl", "enable", unit)
     except BaseException:
         if tx or not was_active:
@@ -279,8 +282,9 @@ def adguard_hosts(app, args, raw):
 def stage_adguard(app, args, folder):
     app.need(app.dns_ready(), "Unbound belum siap")
     app.localdns.system_dns(app)
-    args.combined_filters = True
-    app.adguard_filters.install(app)
+    args.combined_filters = not app.AGH.is_file()
+    if args.combined_filters:
+        app.adguard_filters.install(app)
     binary = app.AGH.parent / "AdGuardHome"
     if not app.AGH.is_file():
         if not binary.exists():
@@ -385,7 +389,7 @@ def stage_adguard(app, args, folder):
         if (
             app.dns_config(
                 old, args.blocklists, args.exceptions, hosts, args.reduce_cache,
-                combined=True,
+                combined=args.combined_filters,
             )
             == old
             and not getattr(args, "dhcp_leases", False)
@@ -402,6 +406,7 @@ def stage_adguard(app, args, folder):
     try:
         if was_active:
             app.localdns.system_dns(app)
+        app.need(app.AGH.read_text() == old, "Konfigurasi AdGuard berubah selama setup")
         tx = configure(app, args, "adguard")
     except BaseException:
         if was_active:
@@ -486,6 +491,9 @@ def switch_bot(app, changed, approved=None):
     ):
         raise Pending("bot lama tetap digunakan")
     already = active(app, new)
+    new_enabled = app.capture("systemctl", "is-enabled", new, optional=True)
+    app.need(not (already and running), "Dua bot aktif, periksa manual")
+    app.need(new_enabled in ("enabled", "disabled"), "Status enable bot baru tidak dikenal")
     try:
         if enabled:
             app.run("systemctl", "disable", old)
@@ -507,12 +515,14 @@ def switch_bot(app, changed, approved=None):
             time.sleep(2)
         raise ValueError("Bot belum siap. Periksa token dan koneksi Telegram.")
     except BaseException:
-        if running or enabled or not already:
-            app.run("systemctl", "disable", "--now", new)
-            if enabled:
-                app.run("systemctl", "enable", old)
-            if running:
-                app.run("systemctl", "start", old)
+        app.run("systemctl", "stop", new)
+        app.run("systemctl", "enable" if new_enabled == "enabled" else "disable", new)
+        if enabled:
+            app.run("systemctl", "enable", old)
+        if running:
+            app.run("systemctl", "start", old)
+        elif already:
+            app.run("systemctl", "start", new)
         raise
 
 
@@ -719,7 +729,8 @@ def stage(app, args, name, folder):
         )
     if name == "printer":
         cups_lan(app)
-        grant_lpadmin(app, args.user)
+        if getattr(args, "lpadmin", False):
+            grant_lpadmin(app, args.user)
         ensure(app, "avahi-daemon")
         if args.saned_lan:
             ensure(app, "saned.socket")

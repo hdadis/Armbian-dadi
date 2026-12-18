@@ -176,6 +176,7 @@ class Test(unittest.TestCase):
                 (i.HERE / "download")
                 .read_text()
                 .replace("/mnt/External/Downloads/IDM", d)
+                .replace("/usr/local/bin/yt-dlp", str(root / "yt-dlp"))
                 .replace("export PATH=", f"export PATH={d}:")
                 .replace("(( EUID != 0 ))", "true")
             )

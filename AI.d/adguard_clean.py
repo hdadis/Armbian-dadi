@@ -98,8 +98,7 @@ def verified_storage(pid, cfg):
         visible = proc / "root" / str(path).lstrip("/")
         if not os.path.samestat(path.stat(), visible.stat()):
             raise ValueError("different service filesystem")
-    for line in (proc / "mountinfo").read_text().splitlines():
-        point = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]))
+    for point in emmc_guard.mountpoints(proc / "mountinfo"):
         if point != Path("/") and (point == data or point in data.parents
                                    or data in point.parents or point == CONFIG):
             raise ValueError("service data on separate mount")
@@ -191,15 +190,14 @@ def setup():
     s = ROOT.lstat()
     if ROOT.resolve() != ROOT or not stat.S_ISDIR(s.st_mode) or s.st_uid or stat.S_IMODE(s.st_mode) != 0o700:
         raise PermissionError("unsafe credential directory")
-    if os.path.lexists(CREDENTIAL):
-        read_private(CREDENTIAL, 4096, private=True)
+    previous = read_private(CREDENTIAL, 4096, private=True) if os.path.lexists(CREDENTIAL) else None
     target = endpoint()
     user = input("Username admin AdGuard Home: ").strip()
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         password = getpass.getpass("Password admin AdGuard Home (tidak tampil): ")
     header = auth_header(user, password)
-    if api(target, header, "GET", "status") != 200:
+    if endpoint() != target or api(target, header, "GET", "status") != 200:
         raise ValueError("authentication failed")
     payload = json.dumps({"user": user, "password": password}).encode()
     if len(payload) > 4096:
@@ -209,7 +207,15 @@ def setup():
         with os.fdopen(fd, "wb") as stream:
             stream.write(payload)
             os.fchmod(stream.fileno(), 0o600)
-        os.replace(name, CREDENTIAL)
+            stream.flush()
+            os.fsync(stream.fileno())
+        current = read_private(CREDENTIAL, 4096, private=True) if os.path.lexists(CREDENTIAL) else None
+        if current != previous or endpoint() != target:
+            raise ValueError("credential or endpoint changed")
+        if previous is None:
+            os.link(name, CREDENTIAL)
+        else:
+            os.replace(name, CREDENTIAL)
     finally:
         Path(name).unlink(missing_ok=True)
     print("Kredensial API lokal tersimpan (root 0600). Tidak ada data dihapus saat setup.")

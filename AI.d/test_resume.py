@@ -122,7 +122,9 @@ class Resume(unittest.TestCase):
             jetdirect=False,
         )
         results = {}
-        with patch.object(cred.resource, "setrlimit"), patch.object(
+        with patch.object(cred, "profile", return_value={"user": "stb"}), patch.object(
+            cred, "ensure_account", return_value="stb"
+        ), patch.object(deploy, "cups_lan"), patch.object(cred.resource, "setrlimit"), patch.object(
             app.refresh, "legacy_cron", return_value=[]
         ), patch.object(
             app.refresh,
@@ -235,7 +237,7 @@ class Resume(unittest.TestCase):
         args = Args(user="stb", jetdirect=False, saned_lan=None, lpadmin=False)
         fake.account.return_value = "stb"
         fake.capture.return_value = "users"
-        with patch.object(deploy, "ensure"), patch.object(deploy, "configure"):
+        with patch.object(deploy, "cups_lan"), patch.object(deploy, "ensure"), patch.object(deploy, "configure"):
             deploy.stage(fake, args, "printer", None)
             fake.run.assert_not_called()
             args.lpadmin = True

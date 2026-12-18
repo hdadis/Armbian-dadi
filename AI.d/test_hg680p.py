@@ -135,7 +135,7 @@ class Device(unittest.TestCase):
         cmd = self.mock(r, "cmd")
         r.rotate({Path("/var/log")}, False, notes)
         cmd.assert_not_called()
-        self.assertIn("ZRAM hampir penuh", notes[-1])
+        self.assertIn("bukan eMMC", notes[-1])
         self.put("sys/class/block/zram1/dev", "252:2")
         self.assertFalse(t.zram_log())
 
@@ -146,7 +146,7 @@ class Device(unittest.TestCase):
         )
         local = self.mock(r, "local_path", return_value=False)
         r.rotate({Path("/var/log"), Path("/var/log/all-ai/extra")}, True, [])
-        self.assertEqual(local.call_args.args[1], {Path("/var/log/all-ai/extra")})
+        local.assert_not_called()  # Separate ZRAM is never eligible for eMMC cleanup.
 
     def test_peak_readout(self):
         self.put("proc/meminfo", "MemTotal: 1887436 kB\nMemAvailable: 410000 kB")

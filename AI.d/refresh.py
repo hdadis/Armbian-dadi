@@ -163,7 +163,7 @@ def legacy_cron(base=Path("/")):
     for file in files:
         if file.is_file() and any(
             re.search(
-                r"cleanup\.sh|clean-stb|ai-refresh|ai-health|ALL-AI.*refresh|(?:^|[\s/])refresh(?:\s|$)",
+                r"cleanup\.sh|clean-stb|cleanup-stb|ai-full-clean|ai-refresh|ai-health|ALL-AI.*refresh|(?:^|[\s/])refresh(?:\.sh|\.py)?(?:[\s;&|>]|$)",
                 line.split("#")[0],
                 re.I,
             )
@@ -205,8 +205,8 @@ def legacy_timers():
             ) from exc
         for line in timers.splitlines():
             name = line.strip().split()[0] if line.strip() else ""
-            if name not in ("ai-refresh.timer", "ai-health.timer") and re.search(
-                r"clean-stb|cleanup-stb|^(?:all-ai-|ai-|stb-)?refresh(?:[.-]|$)",
+            if name not in ("ai-refresh.timer", "ai-health.timer", "ai-full-clean.timer") and re.search(
+                r"clean-stb|cleanup-stb|^(?:(?:all-ai|ai|stb)[-_.])?(?:refresh|full-clean)(?:[._-]|$)",
                 name,
                 re.I,
             ):
@@ -232,12 +232,18 @@ def cache_large(limit):
 def clean(cfg, free, points, dry, notes):
     if not cfg["autoclean"] or free >= cfg["min_free_mib"]:
         return
-    if not emmc_guard.safe_tree(CACHE) or not emmc_guard.safe_tree(INDEX):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import storage_policy as policy
+    finally:
+        sys.path.pop(0)
+    if not emmc_guard.safe(CACHE, tree=True) or not emmc_guard.safe(INDEX, tree=True):
         notes.append("Cache APT bukan direktori lokal aman")
         return
     if not cache_large(cfg["min_cache_mib"]):
         return
-    if not any(INDEX.glob("*_Packages*")):
+    index = policy.package_index()
+    if not index:
         notes.append("Lewati autoclean tanpa indeks APT lokal")
         return
     periodic = cmd(
@@ -266,9 +272,14 @@ def clean(cfg, free, points, dry, notes):
         return
     if dry:
         notes.append("Rencana autoclean paket usang")
-    elif emmc_guard.safe_tree(CACHE) and emmc_guard.safe_tree(INDEX):
-        cmd("apt-get", *opts, timeout=75)
-        notes.append("Autoclean paket usang selesai")
+    else:
+        candidates = {tuple(parts[1:3]) for line in simulated.splitlines()
+                      if (parts := line.split()) and parts[0] == "Del" and len(parts) >= 3}
+        if candidates and index == policy.package_index():
+            policy.clean_archives(candidates, index)
+            notes.append("Autoclean paket usang selesai")
+        else:
+            notes.append("Autoclean dilewati: kandidat atau indeks APT berubah")
 
 
 def probe(name, port, host="127.0.0.1", timeout=4):
@@ -491,7 +502,7 @@ def check_services(cfg, units, dry, blocked, notes, alerts):
     ):
         try:
             listening = dns_ports()
-        except (OSError, sp.SubprocessError):
+        except (OSError, ValueError, sp.SubprocessError):
             alerts.append("Pemeriksaan port DNS gagal")
     started = False
     for name, (state, enabled) in sorted(units.items()):
@@ -551,11 +562,8 @@ def rotate(points, dry, notes):
         return
     logpoints = points
     if telemetry.zram_log():
-        disk = os.statvfs("/var/log")
-        if disk.f_bavail * disk.f_frsize < 5 * MIB:
-            notes.append("Penulisan log dilewati, ZRAM hampir penuh")
-            return
-        logpoints = points - {Path("/var/log")}
+        notes.append("Log ZRAM dilewati: bukan eMMC")
+        return
     if not local_path(LOGDIR, logpoints, True) or not local_path(RULE, points):
         notes.append("Log ALL-AI dilewati pada mount terpisah atau symlink")
         return
@@ -714,7 +722,7 @@ def inspect(cfg, dry, light=False):
     points = mounts()
     try:
         blocked = duplicate()
-    except ScheduleUnavailable as exc:
+    except (ScheduleUnavailable, OSError, UnicodeError) as exc:
         blocked = True
         alerts.append(f"{exc}, hanya pantau")
     else:
@@ -743,14 +751,14 @@ def inspect(cfg, dry, light=False):
         update_oui(dry, notes, alerts)
         try:
             clean(cfg, free, points, dry, notes)
-        except (OSError, sp.SubprocessError):
+        except (OSError, ValueError, sp.SubprocessError):
             alerts.append("Pemeriksaan atau autoclean APT gagal")
 
         try:
             rotate(points, dry, notes)
         except (OSError, sp.SubprocessError):
             alerts.append("Logrotate ALL-AI gagal atau jalur tidak aman")
-    return notes, alerts
+    return notes, alerts, blocked
 
 
 def publish(cfg, alerts):
@@ -784,19 +792,15 @@ def exclusive():
 def manual(dry=False, full=False, after=None):
     with exclusive():
         low_priority()
-        notes, alerts = inspect(config(), dry)
-        if full:
-            # Share the installer lock, and decline cleanup on an unknown schedule.
-            if duplicate():
-                alerts.append("Jadwal REFRESH lain terdeteksi; full dilewati")
-            else:
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                try:
-                    import storage_policy
-                    storage_policy.full_cleanup(dry, notes, alerts)
-                finally:
-                    sys.path.pop(0)
-        if after is not None and not dry:
+        notes, alerts, blocked = inspect(config(), dry)
+        if full and not blocked:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            try:
+                import storage_policy
+                storage_policy.full_cleanup(dry, notes, alerts)
+            finally:
+                sys.path.pop(0)
+        if after is not None and not dry and not blocked:
             notes.extend(("", "Pembersihan aplikasi:", *after().splitlines()))
         return "\n".join(
             [
@@ -818,7 +822,7 @@ def scheduled(light=False):
             last = json.loads(LAST.read_text()) if LAST.exists() else {}
             prior = json.loads(STATUS.read_text()) if STATUS.exists() else {}
             if light:
-                notes, alerts = inspect(cfg, False, light=True)
+                notes, alerts, _ = inspect(cfg, False, light=True)
                 write_state(
                     HEALTH, dict(when=time.monotonic(), notes=notes, alerts=alerts)
                 )
@@ -826,7 +830,7 @@ def scheduled(light=False):
             else:
                 if not due(last, time.monotonic(), cfg["interval_hours"]):
                     return
-                notes, alerts = inspect(cfg, False)
+                notes, alerts, _ = inspect(cfg, False)
                 maintenance = [
                     a
                     for a in alerts
