@@ -14,7 +14,7 @@ Tautan memuat token dalam fragmen Base64 yang bisa dibaca kembali dan dipakai ul
 
 ## Instalasi dan pembaruan STB
 
-Untuk instalasi baru, salin `AI.d/preflight.sh` dari commit yang sama ke STB lewat komputer atau media lokal. Di direktori tujuan yang belum berisi Armbian-dadi, jalankan `sudo bash preflight.sh --fresh SHA_LENGKAP`. Pemeriksaan rute, DNS dan waktu berjalan sebelum APT dan clone. Git mengambil cabang ai/armbian-optimization dan memeriksa asal commit. Sesi instalasi menggunakan checkout terpisah dari ujung cabang. Koneksi HTTPS tetap memakai pemeriksaan sertifikat.
+Untuk instalasi baru, salin `AI.d/preflight.sh` dari commit yang sama ke STB lewat komputer atau media lokal. Di direktori tujuan yang belum berisi Armbian-dadi, jalankan `sudo bash preflight.sh --fresh SHA_LENGKAP`. Pemeriksaan rute, DNS dan waktu berjalan sebelum APT dan clone. Jalur --fresh menjalankan semua 17 modul dengan --independent-tailscale dan tautan AriaNg otomatis jika RPC siap. Git mengambil cabang ai/armbian-optimization dan memeriksa asal commit. Sesi instalasi menggunakan checkout terpisah dari ujung cabang. Koneksi HTTPS tetap memakai pemeriksaan sertifikat.
 
 Untuk STB yang sudah memiliki checkout, jalankan dari direktori Armbian-dadi sebagai root. Ganti SHA_LENGKAP dengan 40 digit heksadesimal commit rilis. Perintah berhenti jika ada perubahan lokal atau commit tidak berada di cabang ini.
 

@@ -67,6 +67,6 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         cd Armbian-dadi
         git merge-base --is-ancestor "$2" origin/ai/armbian-optimization
         git checkout --detach "$2"
-        exec bash ALL-AI --install
+        exec bash ALL-AI --install --independent-tailscale
     fi
 fi

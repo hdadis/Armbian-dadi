@@ -136,3 +136,25 @@ network_ready
 echo UNREACHABLE""")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("UNREACHABLE", result.stdout)
+
+
+class FreshInstall(unittest.TestCase):
+    def test_fresh_runs_full_profile_from_terminal(self):
+        script = Path(__file__).with_name("preflight.sh").read_text()
+        script = script.replace("[[ $EUID -eq 0 ]] || exit 1", """
+    network_ready() { echo ready; }
+    apt-get() { echo "apt $*"; }
+    git() { if [[ $1 == clone ]]; then mkdir Armbian-dadi; fi; echo "git $*"; }
+    """).replace("exec bash ALL-AI", "echo ALL-AI")
+        import base64
+        data = base64.b64encode(script.encode()).decode()
+        with tempfile.TemporaryDirectory() as tmp:
+            # Simulate clone creating the directory without using the network.
+            command = 'bash <(echo ' + data + ' | base64 -d) --fresh ' + 'a' * 40
+            result = sp.run(["bash", "-c", command], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[0], "ready")
+            self.assertIn("Error-Mode=any update", lines[1])
+            self.assertIn("--branch ai/armbian-optimization", lines[3])
+            self.assertEqual(lines[-1], "ALL-AI --install --independent-tailscale")
