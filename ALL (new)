@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ALL (new) | Armbian 24 ARM64 | hdadis/Armbian-dadi
-# Sumber ALL-AI b633e7f4778c5cf1c2f83476eef8a232133f9e83
+# Lanjutkan lima modul HG680P   bash 'ALL (new)' --resume-stb
+# Basis ALL-AI b633e7f4778c5cf1c2f83476eef8a232133f9e83
 # Instalasi lengkap   bash 'ALL (new)' --fresh
 # Simulasi            bash 'ALL (new)' --fresh --dry-run
 # Bantuan             bash 'ALL (new)' --help
@@ -23,7 +24,12 @@
 
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-if [[ ${1:-} == --fresh ]]; then
+unset ALL_NEW_RESUME
+if [[ ${1:-} == --resume-stb ]]; then
+    shift
+    export ALL_NEW_RESUME=1
+    set -- --install samba moc printer downloader shinobi "$@"
+elif [[ ${1:-} == --fresh ]]; then
     shift
     set -- --install --independent-tailscale "$@"
 fi
@@ -2195,7 +2201,7 @@ def summary(app, args, results):
         print(name, value)
     retry = [name for name, result in results.items() if result != "selesai"]
     if retry:
-        print("Lanjutkan setelah memperbaiki penyebab: bash ALL-AI --install", *retry)
+        print("Lanjutkan setelah memperbaiki penyebab: bash 'ALL (new)' --install", *retry)
     print(
         "IP LAN",
         args.lan if args.lan != "127.0.0.1" else "tidak terdeteksi",
@@ -3023,14 +3029,16 @@ def run_install(app, options, args, names, results):
             app.credentials.set_linux(app.account(args.user), args.secrets.pop("linux"))
             print("Sandi Linux diubah melalui PAM, di luar rollback file.")
     full = list(names) == ORDER
+    deferred = full or (os.environ.get("ALL_NEW_RESUME") == "1" and set(names) == {"samba", "printer", "downloader", "moc", "shinobi", "ariang"})
     dirty = False
     with tempfile.TemporaryDirectory() as temp:
         early = {"base", "drive", "shinobi"}
         phases = [("langsung", names)]
-        if full:
+        if deferred:
             phases = [("paket", names), ("aktivasi", [n for n in names if n not in early])]
             args.prepared_archives = {}
-            app.save_progress(names, results)
+            if full:
+                app.save_progress(names, results)
         for phase, batch in phases:
             if full:
                 print("\nTahap", phase, flush=True)
@@ -3060,8 +3068,8 @@ def run_install(app, options, args, names, results):
                         app.capture("cloudflared", "--version")
                         raise Pending("binary manual dipertahankan")
                     if phase != "aktivasi":
-                        with staged.hold(app, name) if full else nullcontext() as held:
-                            if full and name == "samba":
+                        with staged.hold(app, name) if deferred else nullcontext() as held:
+                            if deferred and name == "samba":
                                 args.new_nmbd = "nmbd" in held
                             app.apt(
                                 {name},
@@ -3074,7 +3082,8 @@ def run_install(app, options, args, names, results):
                         app.prepare_assets(args, name, Path(temp))
                         results[name] = "siap"
                         print(name, "siap, aktivasi di akhir")
-                        app.save_progress(names, results)
+                        if full:
+                            app.save_progress(names, results)
                         continue
                     changed = stage(app, args, name, Path(temp))
                     if name in GROUPS:
@@ -3186,6 +3195,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
+import os
 
 MIB = 1024**2
 PROC = Path("/proc")
@@ -3296,6 +3306,15 @@ def check(extra=0, apply=True, min_ram=None):
     mem = memory()
     if min_ram is None:
         min_ram = 320 if 0 < mem.get("MemTotal", 0) <= 1024 else 384
+    # Profil HG680P. Swap (termasuk zram) hanya syarat cadangan, bukan RAM fisik.
+    if 768 <= mem.get("MemTotal", 0) <= 1024:
+        swap = mem.get("SwapFree", 0)
+        if min_ram == 640 and swap >= 128 and mem.get("SwapTotal", 0) >= 128:
+            min_ram = 512
+        if (os.environ.get("ALL_NEW_RESUME") == "1" and swap >= 340
+                and min_ram in (320, 512)):
+            print("Pemulihan HG680P: minimum 300 MiB RAM dan 340 MiB swap bebas. Risiko OOM tetap ada.")
+            min_ram = 300
     if TEST_LOW_RAM:
         min_ram = min(min_ram, 256)
         print("Mode uji CCTV: batas RAM 256 MiB; risiko OOM tetap ada.")
@@ -4144,9 +4163,9 @@ def ensure_account(app, name, interactive):
     except KeyError:
         require(
             interactive
-            and yes(
+            and (name == "dadi" or yes(
                 f"Buat akun Linux biasa {name} tanpa sudo dan dengan sandi login terkunci?"
-            ),
+            )),
             "Pembuatan akun belum disetujui",
         )
         require(
