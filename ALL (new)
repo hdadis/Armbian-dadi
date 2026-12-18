@@ -2979,10 +2979,108 @@ def install(app, options):
     )
 
 
+# Only pause running units. Never disable boot settings or unmount storage.
+PAUSE_UNITS = (
+    "ai-health.timer", "ai-refresh.timer", "ai-full-clean.timer",
+    "armbianbot.service", "ai-monitor.service", "ai-actions.path",
+    "ai-aria2.service", "aria2.service", "ariang.service",
+    "cups.path", "cups.socket", "cups-browsed.service", "cups.service",
+    "saned.socket", "p910nd.service", "jetdirect.service",
+    "smbd.service", "nmbd.service", "nginx.service", "AdGuardHome.service",
+)
+
+
+def can_pause_dns(app):
+    try:
+        import yaml
+        cfg = yaml.safe_load(app.AGH.read_text())
+        if cfg.get("dhcp", {}).get("enabled") is not False:
+            return False
+        app.localdns.fallback(app, "AdGuardHome")
+        return True
+    except Exception:
+        return False
+
+
+class ShinobiPause:
+    def __init__(self, app):
+        self.app = app
+        self.pending = []
+        self.started = False
+
+    def begin(self):
+        if self.started or Path("/home/Shinobi/INSTALL/installed.txt").is_file():
+            return
+        self.started = True
+        app = self.app
+        running = [u for u in PAUSE_UNITS if active(app, u)]
+        if not running:
+            return
+        print("RAM sebelum jeda (MiB)", app.capacity.memory()["MemAvailable"])
+        for unit in running:
+            dns = unit == "AdGuardHome.service"
+            if dns and not can_pause_dns(app):
+                print("AdGuard tetap aktif untuk menjaga DHCP atau DNS.")
+                continue
+            self.pending.append(unit)
+            app.run("systemctl", "stop", unit)
+            print("Dijeda", unit)
+            if dns:
+                try:
+                    app.localdns.system_dns(app)
+                    if not app.capture("timeout", "12", "getent", "ahostsv4",
+                                       "cdn.shinobi.video", optional=True):
+                        raise ValueError("DNS Shinobi")
+                except (ValueError, OSError, sp.SubprocessError):
+                    app.run("systemctl", "start", unit)
+                    self.pending.pop()
+                    print("AdGuard dipulihkan karena DNS diperlukan.")
+        print("RAM setelah jeda (MiB)", app.capacity.memory()["MemAvailable"])
+
+    def restore(self):
+        for unit in self.pending[::-1]:
+            try:
+                self.app.run("systemctl", "start", unit)
+                if not active(self.app, unit):
+                    raise ValueError("belum aktif")
+                self.pending.remove(unit)
+                print("Dipulihkan", unit)
+            except Exception as exc:
+                print("Gagal memulihkan", unit, exc, file=sys.stderr)
+
+
 def run_install(app, options, args, names, results):
+    pause = ShinobiPause(app)
+    import signal
+    previous = {}
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    try:
+        if "shinobi" in names:
+            for sig in (signal.SIGHUP, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, interrupted)
+        _install_batch(app, options, args, names, results, pause)
+    finally:
+        try:
+            pause.restore()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+    if pause.pending:
+        raise ValueError("Periksa pemulihan layanan: " + " ".join(pause.pending))
+
+
+def _install_batch(app, options, args, names, results, pause):
     app.capacity.describe()
-    app.capacity.check()
+    targeted = "shinobi" in names and set(names) <= {
+        "samba", "moc", "printer", "downloader", "ariang", "shinobi", "tailscale"}
+    if targeted:
+        app.capacity.check(min_ram=0)  # Disk first. Check RAM after pausing services.
+    else:
+        app.capacity.check()
     app.credentials.collect(app, args, names)
+    if targeted and "shinobi" not in args.blocked:
+        pause.begin()
     app.capacity.check()
     selected = set(names) - args.blocked.keys()
     need_curl = bool(selected & (
@@ -3060,6 +3158,8 @@ def run_install(app, options, args, names, results):
                     if name in args.blocked:
                         raise Pending(args.blocked[name])
                     verified_storage(app, args, name)
+                    if name == "shinobi":
+                        pause.begin()
                     if (
                         name == "cloudflared"
                         and Path("/usr/local/bin/cloudflared").exists()
@@ -3103,6 +3203,9 @@ def run_install(app, options, args, names, results):
                         )
                         else type(exc).__name__
                     )
+                finally:
+                    if name == "shinobi":
+                        pause.restore()
                 args.secrets.pop(name, None)
                 print(name, results[name])
                 if full:
