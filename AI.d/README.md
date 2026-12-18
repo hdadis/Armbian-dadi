@@ -165,6 +165,7 @@ EAFE72BDFE72819D
 DA4F-2BD3
 CEC6AE70C6AE590B
 78EC-E70F
+E8E3E5A9-0B26-4473-9B70-98F94EFCDD36
 ```
 
 UUID tambahan mengikuti urutan file. Installer menjalankan `ai-drives@boot.service`, yang juga aktif saat boot. Aturan udev `90-all-ai-drives.rules` memicu unit sekali jalan per perangkat USB saat terhubung. Kunci di `/run` mencegah balapan antarunit. Urutan berlaku untuk media yang sudah terdeteksi saat pemilihan. Media yang datang belakangan tidak menggantikan mount aktif. Tanpa HDD, unit selesai tanpa menunggu perangkat. Installer melaporkan tahap yang masih menunggu media.

@@ -20,6 +20,7 @@ DEFAULTS = (
     "DA4F-2BD3",
     "CEC6AE70C6AE590B",
     "78EC-E70F",
+    "E8E3E5A9-0B26-4473-9B70-98F94EFCDD36",
 )
 CONFIG = Path("/etc/all-ai/drives.conf")
 TARGET = Path("/mnt/External")
@@ -476,7 +477,8 @@ def install(app, args):
         )
         plan.checks.append(["findmnt", "--verify", "--tab-file", str(FSTAB)])
     plan.managed(LIB / "drives.py", Path(__file__).read_bytes(),
-                 prior=("866c71591276ae238992ba8d8b65b39352e77bc725e7a51b342698f69cba3d18",))
+                 prior=("866c71591276ae238992ba8d8b65b39352e77bc725e7a51b342698f69cba3d18",
+                        "480ab9c6994d0126dd20602284ed39655b5a0b3fbb30161036d02d8eee262d28",))
     plan.add(app.SYSTEM + SERVICE, (app.HERE / SERVICE).read_bytes())
     plan.add(Path("/etc/udev/rules.d") / RULE, (app.HERE / RULE).read_bytes())
     app.cctv.migrate(app, plan)

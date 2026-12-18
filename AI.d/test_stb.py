@@ -62,6 +62,14 @@ class Credentials(unittest.TestCase):
 
 
 class Media(unittest.TestCase):
+    def test_stb_ext4(self):
+        key = "e8e3e5a9-0b26-4473-9b70-98f94efcdd36"
+        self.assertIn(key.upper(), drives.DEFAULTS)
+        self.assertEqual(drives.merge(key + "\n").upper().count(key.upper()), 1)
+        self.assertNotIn("42929EAC929EA3C7", drives.DEFAULTS)
+        disk = drives.Device("/dev/sdb1", key.upper(), "ext4", True, False)
+        self.assertEqual(drives.choose([disk], drives.DEFAULTS, set()), disk)
+
     def test_new_ids(self):
         data = drives.merge("# user\nUUID=abcd-1234\n")
         self.assertEqual(drives.merge(data), data)
