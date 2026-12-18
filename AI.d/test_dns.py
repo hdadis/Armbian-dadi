@@ -183,6 +183,8 @@ class Install(unittest.TestCase):
         raise AssertionError(cmd)
 
     def write(self, *cmd):
+        if cmd == ("/bin/bash", str(app.HERE / "preflight.sh")):
+            return
         if cmd[:2] == ("apt-get", "-y"):
             self.assertEqual(
                 dns.FRAGMENT.read_bytes(),

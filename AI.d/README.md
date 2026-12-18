@@ -4,11 +4,38 @@ Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap 
 
 Jalankan **`sudo bash ALL-AI --install`** dari checkout ini untuk memasang atau melanjutkan profil lengkap. Satu wizard di awal mengumpulkan isian yang belum tersedia. Untuk mengubah nilai tersimpan, gunakan [pusat kredensial](#pusat-kredensial) dengan `sudo bash ALL-AI --credentials`.
 
+## Instalasi dan pembaruan STB
+
+Untuk instalasi baru, salin `AI.d/preflight.sh` dari commit yang sama ke STB lewat komputer atau media lokal. Di direktori tujuan yang belum berisi Armbian-dadi, jalankan `sudo bash preflight.sh --fresh SHA_LENGKAP`. Pemeriksaan rute, DNS dan waktu berjalan sebelum APT dan clone. Git mengambil cabang ai/armbian-optimization dan memeriksa asal commit. Sesi instalasi menggunakan checkout terpisah dari ujung cabang. Koneksi HTTPS tetap memakai pemeriksaan sertifikat.
+
+Untuk STB yang sudah memiliki checkout, jalankan dari direktori Armbian-dadi sebagai root. Ganti SHA_LENGKAP dengan 40 digit heksadesimal commit rilis. Perintah berhenti jika ada perubahan lokal atau commit tidak berada di cabang ini.
+
+```bash
+(
+set -e
+rev=SHA_LENGKAP
+[[ $rev =~ ^[0-9a-f]{40}$ && -z $(git status --porcelain) ]]
+git fetch origin refs/heads/ai/armbian-optimization
+git merge-base --is-ancestor "$rev" FETCH_HEAD
+git checkout --detach "$rev"
+bash ALL-AI --install drive printer samba nes downloader adguard cloudflared
+)
+```
+
+* Jika STB belum bisa mengakses GitHub, jalankan salinan lokal `sudo bash preflight.sh` lebih dahulu. Pemeriksaan memerlukan penyedia NTP yang dikenali systemd. Zona waktu Asia/Jakarta dan NTP berlaku juga sesudah boot. Waktu yang belum sinkron setelah sekitar 90 detik menghentikan instalasi.
+* DNS sehat dipertahankan. Saat resolusi gagal, pemasang mencadangkan konfigurasi ke /etc/.all-ai-dns.* dan mencoba 8.8.8.8 sebagai satu-satunya cadangan baru. Pemulihan berlaku untuk file hilang, kosong, tautan putus dan resolver statis publik. Resolver lokal dan tautan terkelola yang masih valid memerlukan pemeriksaan manual. Uji kembali sesudah reboot karena pengelola jaringan dapat membangun ulang resolv.conf.
+* Akun baru memakai `dadi`. Profil lama tetap berlaku. Sandi baru Linux, Samba, CUPS dan AdGuard boleh 3–12 byte UTF-8. Gunakan 12 byte acak dan berbeda karena sandi pendek sangat mudah ditebak. Konfirmasi tersembunyi dan pemeriksaan duplikasi berlaku untuk sandi yang dimasukkan bersama. Enter mempertahankan nilai lama. Installer tidak bisa membandingkan semua sandi lama. Kebijakan sistem tetap dapat menolak sandi. Mengisi sandi Linux mengubah login sistem, termasuk membuka login dengan sandi untuk akun yang baru dibuat. Efek chpasswd dan smbpasswd berada di luar rollback file.
+* Sandi CUPS terpisah berlaku khusus dadi saat diisi pada modul printer. Hanya aturan PAM CUPS standar yang dikenali diubah. Modul pam_pwdfile memeriksa hash bcrypt milik root, pamtester memeriksa autentikasi dan status akun sebelum melanjutkan. Kegagalan uji memulihkan file transaksi PAM. Akses administrasi memerlukan persetujuan lpadmin. Periksa akses dari LAN tepercaya. Sandi AdGuard lama bisa diganti melalui menu 6 saat pemeliharaan.
+* Ketika AdGuard menulis YAML saat dihentikan, pemasang membaca keadaan akhir lalu memeriksa perubahan bersamaan. Perubahan saat rollback dilindungi. Jika perlu, periksa catatan layanan dan ID backup sebelum mencoba kembali. Dua binary Cloudflared boleh tetap ada. Unit ALL-AI menggunakan /usr/bin/cloudflared dan tidak mengambil alih tunnel vendor.
+* Jalankan `--install drive` dengan USB yang sudah terpasang untuk menyetujui UUID tambahan, termasuk UUID baru setelah format. Verifikasi ukuran, filesystem dan UUID dahulu. Jangan percayai media sistem. UUID NTFS lama yang telah diformat tidak ditambahkan sebagai bawaan. Lepas USB secara aman. Pada kedatangan USB baru, pemasang hanya mencoba umount biasa untuk partisi lama yang sudah hilang dari /dev dan sysfs. Mount sibuk tetap utuh. NTFS dirty perlu diperiksa secara terpisah, tanpa format atau mount paksa.
+* Kode keluar 2 pada ringkasan menunjukkan modul tertunda tanpa kegagalan lain. Kode 1 menunjukkan kesalahan. Gunakan daftar modul yang dicetak untuk melanjutkan. Dependensi seperti Unbound dan AriaNg tetap diperiksa. Paket penyimpanan lokal menunggu USB tepercaya agar data tidak masuk ke eMMC. Pengaman kamera dan RAM Shinobi tetap berlaku. Bila sengaja ingin memasang Tailscale secara independen, pilih `--install tailscale` atau tambahkan `--independent-tailscale` ke instalasi gabungan. Default mempertahankan urutan lama untuk HG680P.
+
+
 ## Rekonstruksi setelah audit 94dc7bc
 
 Versi ini dibangun ulang dari temuan audit. Hasil 260 tes versi lama tidak berlaku. Uji lokal memakai Python 3.13 pada x86-64. Pengujian ARM64, reboot, rekaman Shinobi, pemulihan MariaDB, pemakaian RAM dan ketahanan listrik masih diperlukan. Jangan gunakan satu-satunya HDD berisi rekaman untuk uji instalasi. Samba tetap memberi akun terpilih akses tulis ke seluruh volume terdaftar. Gunakan media uji kosong. Tanpa media, modul yang memerlukannya akan tertunda.
 
-Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
+Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test_stb test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
 
 ## Profil FiberHome HG680P
 
@@ -100,8 +127,8 @@ Periksa kode, buat image cadangan dan siapkan akses konsol sebelum menjalankan p
 
 * Di luar target, `--install --dry-run` menampilkan urutan dan dependensi dasar saja. Di target, perintah itu juga membaca inventaris dan menyimulasikan APT sejauh indeks tersedia. Gunakan dry-run per modul untuk memeriksa rencana file setelah prasyarat siap.
 * Tanpa nama modul, pemasangan mencakup seluruh profil. Untuk sebagian saja, misalnya `sudo bash ALL-AI --install telegram`. Ini juga menyiapkan REFRESH. AdGuard menarik Unbound dan downloader menarik AriaNg. Aplikasi web berbagi satu Nginx. Jangan menjalankan dua installer sekaligus.
-* Wizard awal memakai akun biasa dari `--user`, profil atau `SUDO_USER`. Bila nama belum ada, Anda dapat menyetujui pembuatan akun tanpa sudo dengan sandi login terkunci. Home lama tidak diambil alih. Kata sandi Samba terpisah. Akun Samba lama yang dikenali melalui `pdbedit` dipertahankan.
-* Nilai yang valid dipakai kembali. Rahasia RPC baru dibuat acak jika belum ada. Masukkan token Telegram, ID pemilik, token tunnel dan akun admin AdGuard hanya jika diminta. Wizard langsung memeriksa panjang sandi AdGuard (12–72 byte UTF-8) sebelum meminta konfirmasi tersembunyi. Jika panjang atau konfirmasi salah, masukkan ulang saat itu juga. Enter menunda pembuatan admin baru atau mempertahankan sandi akun lama. Sandi Samba dan AdGuard hanya diteruskan saat tahap terkait. Input kosong yang diperlukan atau terminal noninteraktif dapat menunda modul. Token lama dari kode tidak diimpor.
+* Profil dan --user yang sudah ditetapkan dihormati. Default akun baru adalah dadi. Akun baru dibuat tanpa sudo dan login terkunci hingga sandi Linux diatur.
+* Token Telegram, ID pemilik, token tunnel dan rahasia RPC tetap menggunakan aturan lama. Sandi baru diatur sesuai bagian instalasi STB.
 * IP LAN IPv4 privat dipilih dari antarmuka aktif. Alamat profil yang masih valid diutamakan, lalu metrik rute bawaan. Tunnel, loopback dan antarmuka virtual umum dikecualikan. Jika tidak ada LAN yang cocok, bind memakai `127.0.0.1`. Pakai `--bind 127.0.0.1` untuk memaksa lokal. Periksa firewall sebelum membuka situs web, NES atau DNS di LAN. RPC Aria2 tetap di loopback port 6800; AriaNg dapat diakses pada LAN terpilih melalui Nginx port 6880 dengan proxy JSON-RPC.
 * Konfigurasi standar, integrasi, cache awal dan timer yang aman berjalan otomatis. Wizard memisahkan keputusan yang berdampak pada akses, data atau layanan lama, termasuk pengalihan bot, migrasi jadwal, konflik wildcard DNS, pengaman kamera dan login atau rute node baru. Dialog vendor Shinobi dan autentikasi eksternal tetap berlaku.
 * Urutan hasil mencantumkan modul selesai, ditunda, atau gagal. Ringkasan memuat alasan, RAM, ruang bebas root/eMMC, IP LAN, bind, UUID dan filesystem aktif. Modul yang independen dapat berlanjut. Jika ada tahap yang ditunda atau gagal, perintah keluar dengan status gagal. Perbaiki prasyarat lalu ulangi tahap itu dengan `--install NAMA`. Selesai berarti langkah installer selesai, bukan verifikasi perangkat atau login klien.
@@ -127,6 +154,9 @@ EAFE72BDFE72819D
 1E4C64934C64678B
 104A4F424A4F23B6
 6CFC6F3FFC6F02A6
+DA4F-2BD3
+CEC6AE70C6AE590B
+78EC-E70F
 ```
 
 UUID tambahan mengikuti urutan file. Installer menjalankan `ai-drives@boot.service`, yang juga aktif saat boot. Aturan udev `90-all-ai-drives.rules` memicu unit sekali jalan per perangkat USB saat terhubung. Kunci di `/run` mencegah balapan antarunit. Urutan berlaku untuk media yang sudah terdeteksi saat pemilihan. Media yang datang belakangan tidak menggantikan mount aktif. Tanpa HDD, unit selesai tanpa menunggu perangkat. Installer melaporkan tahap yang masih menunggu media.

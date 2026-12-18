@@ -175,6 +175,9 @@ def summary(app, args, results):
     print("\nHasil per modul")
     for name, value in results.items():
         print(name, value)
+    retry = [name for name, result in results.items() if result != "selesai"]
+    if retry:
+        print("Lanjutkan setelah memperbaiki penyebab: bash ALL-AI --install", *retry)
     print(
         "IP LAN",
         args.lan if args.lan != "127.0.0.1" else "tidak terdeteksi",
@@ -222,7 +225,10 @@ def activate_dns(app, unit, tx, was_active, verify):
             if active(app, unit):
                 app.run("systemctl", "stop", unit)
             if tx:
-                app.rollback(tx)
+                if unit == "AdGuardHome":
+                    rollback_adguard(app, tx)
+                else:
+                    app.rollback(tx)
             if was_active:
                 app.run("systemctl", "start", unit)
             app.localdns.system_dns(app)
@@ -277,6 +283,31 @@ def adguard_hosts(app, args, raw):
             raise Pending("bind AdGuard dipertahankan")
         args.dns_bind = addr
         return result
+
+
+def wait_adguard(app):
+    # A service can be active before its DNS listeners or rewritten YAML are ready.
+    for attempt in range(6):
+        try:
+            app.need(active(app, "AdGuardHome"), "Periksa unit AdGuardHome")
+            app.localdns.verify_adguard(app)
+            return
+        except (ValueError, OSError, sp.SubprocessError):
+            if attempt == 5:
+                raise
+            time.sleep(1)
+
+
+def rollback_adguard(app, tx):
+    try:
+        app.rollback(tx)
+    except ValueError as exc:
+        if "File atau izin berubah" not in str(exc):
+            raise
+        raise Pending(
+            f"YAML/izin berubah setelah aktivasi. Konfigurasi dan backup {tx.name} "
+            "dipertahankan. Tinjau journalctl -u AdGuardHome lalu --install adguard"
+        ) from exc
 
 
 def stage_adguard(app, args, folder):
@@ -359,8 +390,7 @@ def stage_adguard(app, args, folder):
                 app.run(str(binary), "-s", "install")
             elif not active(app, "AdGuardHome"):
                 app.run("systemctl", "start", "AdGuardHome")
-            app.need(active(app, "AdGuardHome"), "Periksa unit AdGuardHome")
-            app.localdns.verify_adguard(app)
+            wait_adguard(app)
             app.run("systemctl", "enable", "AdGuardHome")
         except BaseException:
             if active(app, "AdGuardHome"):
@@ -372,7 +402,7 @@ def stage_adguard(app, args, folder):
             ):
                 app.run("systemctl", "disable", "AdGuardHome")
             if tx:
-                app.rollback(tx)
+                rollback_adguard(app, tx)
             app.localdns.system_dns(app)
             raise
         return
@@ -406,13 +436,21 @@ def stage_adguard(app, args, folder):
     try:
         if was_active:
             app.localdns.system_dns(app)
-        app.need(app.AGH.read_text() == old, "Konfigurasi AdGuard berubah selama setup")
+        if was_active:
+            # Vendor persists runtime state at shutdown. Replan from the final file.
+            current = app.current(app.AGH)
+            app.need(current and app.AGH.stat().st_uid == os.getuid()
+                     and not app.AGH.stat().st_mode & 0o027, "Periksa izin YAML setelah stop")
+            if current != old.encode():
+                adguard_hosts(app, args, current.decode())
+        else:
+            app.need(app.AGH.read_text() == old, "Konfigurasi AdGuard berubah selama setup")
         tx = configure(app, args, "adguard")
     except BaseException:
         if was_active:
             app.run("systemctl", "start", "AdGuardHome")
         raise
-    activate_dns(app, "AdGuardHome", tx, was_active, app.localdns.verify_adguard)
+    activate_dns(app, "AdGuardHome", tx, was_active, wait_adguard)
 
 
 def stage_tailscale(app, args=None):
@@ -706,7 +744,7 @@ def stage(app, args, name, folder):
     previous_bot = name == "telegram" and active(app, "ai-monitor.service")
     tx = configure(app, args, name)
     if name == "samba":
-        if not app.credentials.samba_exists(app, args.user):
+        if "samba" in args.secrets or not app.credentials.samba_exists(app, args.user):
             secret = args.secrets.pop("samba", None)
             if not secret:
                 raise Pending("akun Samba belum ada")
@@ -728,6 +766,8 @@ def stage(app, args, name, folder):
             "Masuk ulang ke sesi audio. Jalankan moc432. Pemutar bawaan tetap di /usr/bin/mocp."
         )
     if name == "printer":
+        if getattr(args, "secrets", {}).get("printer"):
+            app.credentials.set_cups(app, args.user, args.secrets.pop("printer"))
         cups_lan(app)
         if getattr(args, "lpadmin", False):
             grant_lpadmin(app, args.user)
@@ -880,16 +920,22 @@ def install(app, options):
         if low_ram:
             app.capacity.TEST_LOW_RAM = True
             print("MODE UJI: jangan mulai rekaman, awasi RAM/swap dan ruang eMMC.")
+        app.run("/bin/bash", str(Path(__file__).with_name("preflight.sh")))
         run_install(app, options, args, names, results)
     except (ValueError, OSError, sp.SubprocessError) as exc:
         for name in names:
-            results.setdefault(name, "ditunda: " + args.blocked.get(name, str(exc)))
+            results.setdefault(name, "ditunda: " + args.blocked.get(name, "prasyarat gagal"))
+        print("Prasyarat gagal:", exc)
         raise
     finally:
         if low_ram:
             app.capacity.TEST_LOW_RAM = False
         args.secrets.clear()
         summary(app, args, results)
+    if results and any(v.startswith("ditunda") for v in results.values()) and not any(
+            v.startswith("gagal") for v in results.values()):
+        print("Ada tahapan tertunda. Gunakan daftar perintah di atas.")
+        raise SystemExit(2)
     app.need(
         all(v == "selesai" for v in results.values()),
         "Tahap tertunda/gagal dapat dijalankan ulang dengan --install NAMA",
@@ -940,6 +986,11 @@ def run_install(app, options, args, names, results):
                 app.preflight(
                     remaining, bool(options.sshfs and "downloader" in remaining)
                 )
+    if "linux" in args.secrets:
+        account_names = {"samba", "printer", "downloader", "moc"}
+        if (set(names) - args.blocked.keys()) & account_names:
+            app.credentials.set_linux(app.account(args.user), args.secrets.pop("linux"))
+            print("Sandi Linux diubah melalui PAM, di luar rollback file.")
     dirty = False
     with tempfile.TemporaryDirectory() as temp:
         for name in names:
@@ -951,9 +1002,10 @@ def run_install(app, options, args, names, results):
                 if (
                     name == "tailscale"
                     and "shinobi" in names
+                    and not getattr(args, "independent_tailscale", False)
                     and results.get("shinobi") != "selesai"
                 ):
-                    raise Pending("menunggu Shinobi selesai")
+                    raise Pending("Shinobi belum selesai. Jalankan bash ALL-AI --install tailscale secara terpisah.")
                 if name in args.blocked:
                     raise Pending(args.blocked[name])
                 verified_storage(app, args, name)
@@ -975,8 +1027,11 @@ def run_install(app, options, args, names, results):
                 if name in GROUPS:
                     dirty = dirty or changed
                 results[name] = "selesai"
-            except (Pending, ValueError) as exc:
+            except Pending as exc:
                 results[name] = "ditunda: " + str(exc)
+            except ValueError as exc:
+                state = "ditunda" if str(exc).startswith(("HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
+                results[name] = state + ": " + str(exc)
             except Exception as exc:
                 results[name] = "gagal: " + (
                     str(exc)

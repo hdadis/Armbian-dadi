@@ -124,8 +124,11 @@ class Credentials(unittest.TestCase):
             self.edit("7", dry=True)
             self.edit("8")
             self.run.assert_not_called()
-            self.edit("5", answers=["user", "y"])
-            self.run.assert_called_once_with("smbpasswd", "-a", "user")
+            with patch.object(c.sp, "run") as run:
+                secret = secrets.token_hex(5)
+                self.edit("5", [secret], ["user", "y"])
+                run.assert_called_once_with(["smbpasswd", "-s", "-a", "user"],
+                    input=(secret + "\n") * 2, text=True, check=True, timeout=30)
         self.assertFalse(self.root.exists())
 
     def initial_admin(self, entries):
@@ -143,14 +146,14 @@ class Credentials(unittest.TestCase):
         return args
 
     def test_adguard_retry_before_install(self):
-        short = secrets.token_hex(5)
-        long = "é" * 37
+        short = secrets.token_hex(1)
+        long = "é" * 7
         valid = secrets.token_hex(6)
         args = self.initial_admin([short, long, valid, short, valid, valid])
-        self.assertEqual(args.secrets["adguard"], ("admin", valid))
+        self.assertEqual(args.secrets["adguard"], ("dadi", valid))
         self.assertFalse(args.blocked)
         output = self.out.getvalue()
-        self.assertEqual(output.count("12–72 byte"), 2)
+        self.assertEqual(output.count("3–12 byte"), 2)
         self.assertIn("Input berbeda", output)
         for value in (valid, short, long):
             self.assertNotIn(value, output)
@@ -160,9 +163,9 @@ class Credentials(unittest.TestCase):
         self.assertEqual(set(args.blocked), {"adguard"})
         self.assertFalse(args.secrets)
         self.assertIn("AdGuard ditunda", self.out.getvalue())
-        boundary = "é" * 36
+        boundary = "é" * 6
         args = self.initial_admin([boundary, boundary])
-        self.assertEqual(args.secrets["adguard"], ("admin", boundary))
+        self.assertEqual(args.secrets["adguard"], ("dadi", boundary))
 
     def test_adguard(self):
         import bcrypt, yaml
@@ -171,7 +174,7 @@ class Credentials(unittest.TestCase):
             "# keep\nusers:\n  - name: admin\n    password: old\n  - name: other\n    password: same\ndhcp:\n  enabled: true\n"
         )
         i.AGH.chmod(0o600)
-        password = secrets.token_hex(16)
+        password = secrets.token_hex(6)
         self.edit("6", [password], ["admin", "y"])
         raw = i.AGH.read_text()
         self.assertNotIn(password, raw + self.out.getvalue())

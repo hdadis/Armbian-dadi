@@ -17,6 +17,7 @@ import warnings
 
 ROOT = Path("/etc/all-ai")
 PROFILE = "profile.json"
+CUPS_PAM = Path("/etc/pam.d/cups")
 
 
 class InputError(ValueError):
@@ -40,18 +41,71 @@ def hidden(label, validate=None):
         return value
 
 
-def adguard_password():
+def service_password(label, used=()):
     def validate(value):
-        require(
-            12 <= len(value.encode("utf-8")) <= 72,
-            "Sandi AdGuard perlu 12–72 byte UTF-8.",
-        )
+        require(3 <= len(value.encode("utf-8")) <= 12 and not any(
+            c in value for c in "\r\n\0"), "Sandi perlu 3–12 byte UTF-8.")
+        require(value not in used, "Gunakan sandi berbeda untuk setiap layanan.")
 
     while True:
         try:
-            return hidden("Sandi admin AdGuard baru (12–72 byte UTF-8)", validate)
+            return hidden(label + " (3–12 byte UTF-8)", validate)
         except InputError as exc:
             print(exc, "Coba lagi atau tekan Enter untuk melewati.")
+
+
+def adguard_password(used=()):
+    return service_password("Sandi admin AdGuard baru", used)
+
+
+def set_linux(user, password):
+    # Use the host's PAM policy. Do not put plaintext on the command line.
+    sp.run(["chpasswd"], input=user + ":" + password + "\n", text=True,
+           check=True, timeout=30)
+
+
+def cups_policy(raw):
+    header = (
+        "auth [success=1 auth_err=ignore default=die] pam_succeed_if.so quiet user != dadi\n"
+        "auth [success=done default=die] pam_pwdfile.so pwdfile=/etc/all-ai/cups.passwd\n"
+    )
+    original = raw.removeprefix(header)
+    rules = [line.strip() for line in original.splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    require(rules.count("@include common-auth") == 1 and all(
+        rule in {"@include common-auth", "@include common-account",
+                 "@include common-session", "@include common-password"}
+        for rule in rules), "PAM CUPS kustom dipertahankan. Tinjau manual.")
+    return header + original
+
+
+def set_cups(app, user, password):
+    import bcrypt
+    require(user == "dadi", "Sandi CUPS terpisah hanya untuk dadi")
+    path = CUPS_PAM
+    app.trusted(path.parent)
+    raw = app.current(path)
+    require(raw and path.stat().st_uid == os.getuid() and not path.stat().st_mode & 0o022,
+            "Periksa PAM CUPS")
+    policy = cups_policy(raw.decode())
+    dest = ROOT / "cups.passwd"
+    prior = private(app, dest.name)
+    require(not prior or prior.startswith(b"dadi:$2"), "Sandi CUPS kustom dipertahankan")
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt(12))
+    plan = app.Plan()
+    plan.add(dest, b"dadi:" + hashed + b"\n", 0o600, replace=True)
+    plan.add(path, policy, stat.S_IMODE(path.stat().st_mode), replace=True)
+    require(plan.files.get(path, (raw,))[0] == raw and plan.files[dest][0] == prior,
+            "Berkas PAM berubah")
+    tx = plan.commit()
+    try:
+        sp.run(["pamtester", "cups", user, "authenticate", "acct_mgmt"],
+               input=password + "\n", text=True, check=True, timeout=20,
+               stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    except BaseException:
+        if tx:
+            app.rollback(tx)
+        raise
 
 
 def yes(label):
@@ -306,15 +360,19 @@ def collect(app, args, names):
                 )
                 args.blocked.update({m: reason for m in modules})
 
+    used = set()
+    def ask(label):
+        if not tty:
+            return ""
+        secret = service_password(label, used)
+        if secret:
+            used.add(secret)
+        return secret
+
     def linux():
         cfg = profile(app)
-        name = args.user or cfg.get("user") or os.environ.get("SUDO_USER")
-        if not name or name == "root":
-            name = (
-                input("Akun Linux biasa untuk audio, printer, penyimpanan dan Samba > ").strip()
-                if tty
-                else ""
-            )
+        name = args.user or cfg.get("user") or "dadi"
+        print("Akun Linux:", name, "Pilih sandi unik dan panjang. Sandi 3 byte sangat lemah.")
         name = ensure_account(app, name, tty)
         if cfg.get("user") != name:
             cfg["user"] = name
@@ -334,16 +392,33 @@ def collect(app, args, names):
     if set(args.blocked) & account_modules:
         args.user = None
 
+    if args.user and set(names) & {"printer", "samba", "moc", "downloader"}:
+        def login():
+            value = ask(f"Sandi login Linux {args.user} (mengubah akses sistem)")
+            if value:
+                args.secrets["linux"] = value
+        handle(account_modules, login)
+
     def samba():
-        if args.user and not samba_exists(app, args.user):
-            secret = hidden("Sandi Samba baru untuk " + args.user) if tty else ""
-            require(
-                secret and not any(c in secret for c in "\r\n\0"),
-                "Sandi Samba belum diisi",
-            )
-            args.secrets["samba"] = secret
+        if args.user:
+            secret = ask("Sandi Samba untuk " + args.user)
+            if secret:
+                args.secrets["samba"] = secret
+            else:
+                require(samba_exists(app, args.user), "Sandi Samba belum diisi")
+
+    def printer():
+        if args.user == "dadi":
+            secret = ask("Sandi CUPS terpisah untuk dadi")
+            if secret:
+                args.secrets["printer"] = secret
+                if not getattr(args, "lpadmin", False):
+                    args.lpadmin = yes("Tambahkan dadi ke lpadmin untuk administrasi printer?")
+            else:
+                print("Pengaturan autentikasi CUPS saat ini dipertahankan.")
 
     handle({"samba"}, samba)
+    handle({"printer"}, printer)
 
     def values():
         if choice == "3" and legacy_tunnel(app):
@@ -365,12 +440,9 @@ def collect(app, args, names):
         if app.AGH.exists():
             return
         require(tty, "Akun awal AdGuard belum tersedia")
-        username = input("Nama admin AdGuard baru (Enter untuk tunda) > ").strip()
-        require(
-            re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", username),
-            "Nama admin AdGuard belum valid",
-        )
-        password = adguard_password()
+        username = "dadi"
+        print("Admin AdGuard baru:", username)
+        password = adguard_password(used)
         if not password:
             print("AdGuard ditunda karena sandi belum diisi.")
             raise InputError("Sandi admin AdGuard belum diisi")
@@ -426,7 +498,7 @@ def collect(app, args, names):
             args.blocked["adguard"] = "Periksa konfigurasi DNS AdGuard"
     if (
         "tailscale" in names
-        and ("shinobi" not in names or args.cameras)
+        and ("shinobi" not in names or args.cameras or getattr(args, "independent_tailscale", False))
         and not Path("/var/lib/tailscale/tailscaled.state").exists()
     ):
         args.login = consent(
@@ -460,11 +532,14 @@ def edit(app, choice, dry):
             "user"
         )
         app.account(name)
-        print("smbpasswd akan membuat atau memperbarui akun Samba", name)
+        print("Sandi Samba terpisah untuk", name)
         if not dry and yes(
             "Lanjut ke prompt resmi? Perubahan langsung, di luar rollback"
         ):
-            app.run("smbpasswd", "-a", name)
+            secret = service_password("Sandi Samba baru")
+            if secret:
+                sp.run(["smbpasswd", "-s", "-a", name], input=(secret + "\n") * 2,
+                       text=True, check=True, timeout=30)
         return
     elif choice == "6":
         adguard(app, plan)

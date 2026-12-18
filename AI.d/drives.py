@@ -1,4 +1,4 @@
-"""Event-driven USB selection. One mount, no polling, no automatic unmount."""
+"""Event-driven USB selection. One mount, no polling, no forced unmount."""
 
 import fcntl
 import json
@@ -17,6 +17,9 @@ DEFAULTS = (
     "1E4C64934C64678B",
     "104A4F424A4F23B6",
     "6CFC6F3FFC6F02A6",
+    "DA4F-2BD3",
+    "CEC6AE70C6AE590B",
+    "78EC-E70F",
 )
 CONFIG = Path("/etc/all-ai/drives.conf")
 TARGET = Path("/mnt/External")
@@ -151,7 +154,7 @@ class Device:
 
 def inventory():
     tree = json.loads(
-        read("lsblk", "-Jp", "-o", "NAME,TYPE,TRAN,UUID,FSTYPE,FSVER,MOUNTPOINTS")
+        read("lsblk", "-Jp", "-o", "NAME,TYPE,TRAN,UUID,FSTYPE,FSVER,MOUNTPOINTS,LABEL,PARTLABEL")
     )
 
     def walk(node, usb):
@@ -161,7 +164,10 @@ def inventory():
                 node["name"],
                 node["uuid"].upper(),
                 node.get("fstype") or "",
-                usb and node["type"] in ("part", "disk"),
+                usb and node["type"] in ("part", "disk")
+                and (node.get("label") or "").lower() not in
+                {"armbi_efi", "armbi_root", "boot_emmc", "rootfs_emmc"}
+                and (node.get("partlabel") or "").lower() not in {"efi", "rootfs"},
                 any(node.get("mountpoints") or []),
                 node.get("fsver") or "",
             )
@@ -314,11 +320,22 @@ def attach():
         "Mountpoint berubah atau berisi data",
     )
     require(choose(inventory(), keys, reserved()) == disk, "Daftar drive berubah")
-    sp.run(
-        ["mount", "-t", driver, "-o", opts, disk.path, str(TARGET)],
-        check=True,
-        timeout=25,
-    )
+    if disk.fs == "ntfs" and shutil.which("ntfsinfo"):
+        info = sp.run(["ntfsinfo", "-m", disk.path], text=True,
+                      stdout=sp.PIPE, stderr=sp.STDOUT, timeout=12)
+        flags = re.search(r"Volume Flags:\s*(?:0x)?([0-9a-fA-F]+)", info.stdout)
+        if (flags and int(flags[1], 16) & 1) or "dirty" in info.stdout.lower():
+            raise ValueError("NTFS dirty. Cadangkan data dan jalankan chkdsk /f di Windows.")
+    try:
+        sp.run(
+            ["mount", "-t", driver, "-o", opts, disk.path, str(TARGET)],
+            check=True, timeout=25,
+        )
+    except sp.CalledProcessError as exc:
+        if disk.fs == "ntfs":
+            raise ValueError("Mount NTFS gagal. Cek dmesg untuk status dirty. "
+                             "Jangan paksa mount atau format.") from exc
+        raise
     current, fs = active(keys)
     require(
         current.uuid == disk.uuid and current.path == disk.path,
@@ -370,13 +387,30 @@ def directory(relative, user=None):
         os.close(fd)
 
 
+def release_missing():
+    # Only a single, vanished USB partition. Never detach busy or stacked mounts.
+    rows = read("findmnt", "-nr", "-M", str(TARGET), "-o", "SOURCE,MAJ:MIN,FSTYPE").splitlines()
+    if len(rows) != 1:
+        return False
+    source, dev, fs = rows[0].split()
+    if (not re.fullmatch(r"/dev/sd[a-z]+[0-9]+", source)
+            or fs not in LOCAL | {"ntfs3", "fuseblk"}
+            or not re.fullmatch(r"[0-9]+:[0-9]+", dev)
+            or os.path.lexists(source) or os.path.lexists("/sys/dev/block/" + dev)
+            or not Path("/sys/dev/block").is_dir()):
+        return False
+    sp.run(["umount", "--", str(TARGET)], timeout=20, check=True)
+    return not mounted()
+
+
 def wake():
     if mounted():
         try:
             active()
         except ValueError as exc:
-            print("Mount lama dipertahankan", exc)
-            return
+            if not release_missing():
+                print("Mount lama dipertahankan", exc)
+                return
     result = attach()
     if not result:
         print("Menunggu USB terdaftar")
@@ -414,6 +448,21 @@ def install(app, args):
     raw = app.credentials.private(app, CONFIG.name) or b""
     text = merge(raw.decode(), args.uuid)
     keys = registered(text)
+    if not args.uuid and sys.stdin.isatty() and sys.stdout.isatty():
+        used = reserved() if not any(str(TARGET) in row for row in FSTAB.read_text().splitlines()) else None
+        devices = inventory() if used is not None else []
+        for disk in devices:
+            if (not disk.usb or disk.mounted or disk.uuid in keys or disk.fs not in LOCAL
+                    or not UUID.fullmatch(disk.uuid) or disk.path in used
+                    or "UUID=" + disk.uuid in used
+                    or not re.fullmatch(r"/dev/sd[a-z]+[0-9]+", disk.path)
+                    or (disk.fs == "vfat" and disk.version.upper() != "FAT32")
+                    or sum(d.uuid == disk.uuid for d in devices) != 1):
+                continue
+            size = read("lsblk", "-ndo", "SIZE", disk.path)
+            if app.credentials.yes(f"Percayai USB {disk.path} {size} {disk.fs} UUID {disk.uuid}?"):
+                text = merge(text, disk.uuid)
+                keys = registered(text)
     plan.add(CONFIG, text, 0o600, replace=True)
     if CONFIG in plan.files:
         require((plan.files[CONFIG][0] or b"") == raw, "Daftar UUID berubah")
@@ -426,7 +475,8 @@ def install(app, args):
             "fstab berubah",
         )
         plan.checks.append(["findmnt", "--verify", "--tab-file", str(FSTAB)])
-    plan.add(LIB / "drives.py", Path(__file__).read_bytes())
+    plan.managed(LIB / "drives.py", Path(__file__).read_bytes(),
+                 prior=("866c71591276ae238992ba8d8b65b39352e77bc725e7a51b342698f69cba3d18",))
     plan.add(app.SYSTEM + SERVICE, (app.HERE / SERVICE).read_bytes())
     plan.add(Path("/etc/udev/rules.d") / RULE, (app.HERE / RULE).read_bytes())
     app.cctv.migrate(app, plan)

@@ -1,0 +1,138 @@
+"""Isolated regressions. No real disks, PAM service, APT or DNS changes."""
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from types import SimpleNamespace as Args
+import installer as app
+import credentials as c
+import deploy
+import drives
+
+
+class Credentials(unittest.TestCase):
+    def test_range_and_distinct(self):
+        with patch.object(c.getpass, "getpass", side_effect=[
+                "ab", "é" * 7, "dup", "a b", "a b", "é" * 6, "é" * 6, ""]):
+            self.assertEqual(c.service_password("test", {"dup"}), "a b")
+            self.assertEqual(c.adguard_password(), "é" * 6)
+            self.assertEqual(c.service_password("keep"), "")
+
+    def test_four_prompts(self):
+        fake = Mock()
+        fake.AGH.exists.return_value = False
+        fake.AGH.is_file.return_value = False
+        args = Args(user=None, saved_user=None, blocked={}, secrets={}, lpadmin=True)
+        with patch.object(c, "profile", return_value={"user": "dadi"}), \
+             patch.object(c, "ensure_account", return_value="dadi"), \
+             patch.object(c.resource, "setrlimit"), \
+             patch.object(c.sys.stdin, "isatty", return_value=True), \
+             patch.object(c.sys.stdout, "isatty", return_value=True), \
+             patch.object(c.getpass, "getpass", side_effect=[
+                 "abc","abc","abc","def","def","ghi","ghi","jkl","jkl"]):
+            c.collect(fake, args, {"samba", "printer", "adguard"})
+        self.assertEqual(args.blocked, {})
+        self.assertEqual(args.secrets, dict(linux="abc", samba="def", printer="ghi",
+                                            adguard=("dadi", "jkl")))
+
+    def test_pam_is_local_and_repeatable(self):
+        original = "@include common-auth\n@include common-account\n"
+        policy = c.cups_policy(original)
+        self.assertEqual(c.cups_policy(policy), policy)
+        self.assertTrue(policy.endswith(original))
+        self.assertIn("user != dadi", policy)
+        self.assertIn("success=done default=die", policy)
+        with self.assertRaises(ValueError):
+            c.cups_policy("auth required pam_custom.so\n" + original)
+
+    def test_failed_pam_restores_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pam = root / "cups"
+            body = "@include common-auth\n@include common-account\n"
+            pam.write_text(body)
+            with patch.object(c, "ROOT", root / "secrets"), patch.object(
+                c, "CUPS_PAM", pam), patch.object(app, "STATE", root / "backup"), patch.object(
+                app, "trusted"), patch.object(c.sp, "run", side_effect=sp.TimeoutExpired("pamtester", 20)):
+                with self.assertRaises(sp.TimeoutExpired):
+                    c.set_cups(app, "dadi", "test")
+                self.assertEqual(pam.read_text(), body)
+                self.assertFalse((c.ROOT / "cups.passwd").exists())
+
+
+class Media(unittest.TestCase):
+    def test_new_ids(self):
+        data = drives.merge("# user\nUUID=abcd-1234\n")
+        self.assertEqual(drives.merge(data), data)
+        for key in ("DA4F-2BD3", "CEC6AE70C6AE590B", "78EC-E70F", "ABCD-1234"):
+            self.assertIn(key, drives.registered(data))
+        self.assertNotIn("623D-4739", data)
+
+    def test_vanished_only(self):
+        with patch.object(Path, "is_dir", return_value=True), patch.object(drives, "read", return_value="/dev/sdb1 8:17 ntfs3") as info, \
+             patch.object(drives.os.path, "lexists", return_value=True) as exists, \
+             patch.object(drives, "mounted", return_value=False), patch.object(drives.sp, "run") as run:
+            self.assertFalse(drives.release_missing())
+            exists.return_value = False
+            info.return_value = "/dev/mmcblk2p2 179:2 ext4"
+            self.assertFalse(drives.release_missing())
+            run.assert_not_called()
+            info.return_value = "/dev/sda1 8:1 vfat"
+            self.assertTrue(drives.release_missing())
+            run.assert_called_once_with(["umount", "--", "/mnt/External"], check=True, timeout=20)
+
+    def test_adguard_delay(self):
+        fake = Mock()
+        fake.localdns.verify_adguard.side_effect = [ValueError("wait"), None]
+        with patch.object(deploy.time, "sleep"):
+            deploy.wait_adguard(fake)
+        self.assertEqual(fake.localdns.verify_adguard.call_count, 2)
+
+
+class Network(unittest.TestCase):
+    def simulate(self, commands):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(__file__).with_name("preflight.sh").read_text()
+            script = script.split('if [[ ${BASH_SOURCE')[0].replace("/etc/", tmp + "/")
+            return sp.run(["bash", "-c", script + """
+ip() { return 0; }
+systemctl() { return 1; }
+sleep() { :; }
+timedatectl() { echo yes; }
+""" + commands.replace("FILEPATH", tmp + "/resolv.conf")], capture_output=True, text=True)
+
+    def test_new_resolver(self):
+        result = self.simulate("""
+resolve() { grep -qx 'nameserver 8.8.8.8' FILEPATH; }
+network_ready
+cat FILEPATH""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("nameserver"), 1)
+
+    def test_managed_resolver_preserved(self):
+        result = self.simulate("""
+echo nameserver 127.0.0.1 > FILEPATH
+resolve() { return 1; }
+trap 'cat FILEPATH' EXIT
+network_ready""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "nameserver 127.0.0.1")
+
+    def test_failed_dns_restores_link(self):
+        result = self.simulate("""
+ln -s absent FILEPATH
+resolve() { return 1; }
+trap 'readlink FILEPATH' EXIT
+network_ready""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(result.stdout.endswith("absent\n"))
+
+    def test_time_failure_stops(self):
+        result = self.simulate("""
+resolve() { return 0; }
+timedatectl() { echo no; }
+network_ready
+echo UNREACHABLE""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("UNREACHABLE", result.stdout)

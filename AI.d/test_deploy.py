@@ -482,6 +482,10 @@ class ShinobiOrder(unittest.TestCase):
         ):
             if outcome == "ok":
                 d.install(fake, options(modules=modules or []))
+            elif outcome == "pending":
+                with self.assertRaises(SystemExit) as result:
+                    d.install(fake, options(modules=modules or []))
+                self.assertEqual(result.exception.code, 2)
             else:
                 with self.assertRaisesRegex(ValueError, "Tahap tertunda/gagal"):
                     d.install(fake, options(modules=modules or []))

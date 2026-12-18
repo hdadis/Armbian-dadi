@@ -45,7 +45,7 @@ PACKAGES = {
     "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils nginx curl",
     "samba": "samba smbclient",
     "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
-    "printer": "cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
+    "printer": "libpam-pwdfile pamtester python3-bcrypt cups cups-client printer-driver-gutenprint printer-driver-foo2zjs hplip sane-utils simple-scan xsane avahi-daemon p910nd",
     "nginx": "nginx",
     "telegram": "python3 ca-certificates hostname libnss-systemd arp-scan python3-yaml",
     "cloudflared": "cloudflared",
@@ -850,6 +850,8 @@ def modules(plan, args, names, busy):
                 ),
                 mode=0o600, replace=True,
             )
+            need(plan.files.get(AGH, (raw.encode(),))[0] == raw.encode()
+                 and current(AGH) == raw.encode(), "YAML berubah ketika direncanakan")
             adguard_filters.lease_plan(sys.modules[__name__], plan, args, raw)
             plan.checks.append(
                 [
@@ -1181,18 +1183,16 @@ WorkingDirectory=/mnt/External/Downloads/IDM""",
             plan.add("/var/www/all-ai-ariang/index.html", z.read("index.html"))
         ariang_site(plan, addr, busy)
     if "cloudflared" in names:
-        need(
-            not (
-                Path("/usr/local/bin/cloudflared").exists()
-                and Path("/usr/bin/cloudflared").exists()
-            ),
-            "Dua binary cloudflared, periksa PATH",
-        )
+        vendor = Path("/usr/bin/cloudflared")
+        manual = Path("/usr/local/bin/cloudflared")
+        if manual.exists() and vendor.exists() and not manual.samefile(vendor):
+            print("Dua binary dipertahankan. Unit ALL-AI memakai /usr/bin/cloudflared.")
+        binary = manual if manual.exists() and not vendor.exists() else vendor
         plan.add(
             SYSTEM + "cloudflared.service.d/60-all-ai.conf",
             "[Service]\nRestart=on-failure\nRestartSec=15s\n",
         )
-        plan.checks.append(["cloudflared", "--version"])
+        plan.checks.append([str(binary), "--version"])
         if (credentials.ROOT / "tunnel").is_file():
             need(
                 credentials.private(sys.modules[__name__], "tunnel"),
@@ -1674,6 +1674,8 @@ def main():
     )
     cli.add_argument("--force-shinobi", action="store_true",
                      help="Mode uji Shinobi/Tailscale: RAM 256 MiB, USB 2 GiB; tanpa kamera")
+    cli.add_argument("--independent-tailscale", action="store_true",
+                     help="Izinkan tahap Tailscale walau Shinobi ditunda")
     cli.add_argument("--bind")
     cli.add_argument(
         "--credentials",
