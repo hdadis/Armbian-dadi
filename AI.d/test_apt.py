@@ -245,7 +245,7 @@ class Execution(unittest.TestCase):
         self.assertFalse(self.runs)
 
     def test_ram_and_disk_drop_after_consent(self):
-        for ram, disk in [(383, 4263), (576, 1047)]:
+        for ram, disk in [(319, 4263), (576, 1047)]:
             self.mem["MemAvailable"] = 576
             self.disk.free = 4263 * MIB
 

@@ -1365,6 +1365,15 @@ def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
             install()
 
 
+def database_units_present():
+    # Some systemd versions return 1 when no unit matches a supplied glob.
+    # List services first so a real systemctl failure still stops installation.
+    rows = capture("systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager")
+    need(rows.strip(), "Daftar layanan systemd kosong")
+    return any(re.fullmatch(r"(?:mariadb|mysql).*\.service", line.split()[0])
+               for line in rows.splitlines() if line.strip())
+
+
 def shinobi(apply, approved=None, test=False):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
         print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
@@ -1382,8 +1391,7 @@ def shinobi(apply, approved=None, test=False):
         not any(os.path.lexists(path) for path in
                 ("/var/lib/mysql", "/etc/mysql/mariadb.conf.d/50-server.cnf", "/etc/my.cnf", "/run/mysqld"))
         and not any(installed(pkg) for pkg in ("mariadb-server", "mysql-server"))
-        and not capture("systemctl", "list-unit-files", "--no-legend",
-                        "mariadb*.service", "mysql*.service", "mysqld*.service"),
+        and not database_units_present(),
         "Shinobi: database atau port aktif, tinjau manual",
     )
     need(sys.stdin.isatty(), "Shinobi membutuhkan terminal")

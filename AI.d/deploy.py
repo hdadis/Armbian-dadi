@@ -1031,7 +1031,7 @@ def run_install(app, options, args, names, results):
             except Pending as exc:
                 results[name] = "ditunda: " + str(exc)
             except ValueError as exc:
-                state = "ditunda" if str(exc).startswith(("HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
+                state = "ditunda" if str(exc).startswith(("Tunda tahap ini.", "HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
                 results[name] = state + ": " + str(exc)
             except Exception as exc:
                 results[name] = "gagal: " + (

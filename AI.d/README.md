@@ -59,7 +59,7 @@ sudo nano /etc/all-ai/refresh.conf
 refresh --dry-run
 ```
 
-* Installer menghitung ukuran arsip dan ukuran terpasang dari kandidat APT. Cadangan root 768 MiB, ruang kerja 256 MiB dan anggaran binary tambahan diperiksa sebelum pemasangan paket. RAM tersedia minimal 384 MiB untuk tahap APT. Swap tidak dihitung sebagai RAM bebas. Pada simulasi, peringatan kapasitas tetap ditampilkan. Jalur vendor memiliki kebutuhan tambahan.
+* Installer menghitung ukuran arsip dan ukuran terpasang dari kandidat APT. Cadangan root 768 MiB, ruang kerja 256 MiB dan anggaran binary tambahan diperiksa sebelum pemasangan paket. Batas awal APT pada profil 1 GB adalah 320 MiB RAM tersedia. Profil lebih besar tetap 384 MiB. Angka ini perlu diuji pada perangkat. Swap tidak dihitung sebagai RAM bebas. Pada simulasi, peringatan kapasitas tetap ditampilkan. Jalur vendor memiliki kebutuhan tambahan.
 * Jalankan `sudo bash ALL-AI --audit` ketika beban nyata sedang berlangsung. Catat memori cgroup saat ini dan puncak bila kernel mendukungnya. Tanda tanya berarti penghitung tidak tersedia. VmHWM adalah puncak RSS satu proses yang masih hidup. Jangan menjumlahkan puncak berbeda sebagai beban serentak.
 * Aria2 memakai satu tugas RPC dan satu koneksi per server. Sesi privat tetap di /var/lib/ai-aria2 dengan interval simpan 30 menit. Satu pekerjaan CLI atau latar belakang dapat berjalan bersama RPC. yt-dlp memakai satu fragmen dan prioritas rendah, FFmpeg pascaproses diminta memakai satu thread. Hindari konversi audio saat beban kamera tinggi. Jalur media dan file sementara unduhan tetap pada tujuan yang sudah diperiksa, dengan syarat minimal 2 GiB bebas saat mulai.
 * Gunakan folder khusus yang tidak dapat dimodifikasi pengguna lain. Jangan mengubah tujuan melalui klien RPC. Periksa izin NTFS sesuai UID akun unduhan. Installer tidak melakukan chmod rekursif ataupun memformat HDD. Saat mengganti drive, periksa mount dan UUID dulu.
@@ -80,7 +80,7 @@ refresh --dry-run
 
 Di atas 2048 MiB, nilai Nginx dipertahankan dan batas aplikasi lain mengikuti kolom 2 GB. Nilai worker numerik, termasuk nilai 2 yang pernah diterapkan versi lama, tetap dipertahankan. Cache AdGuard mengikuti profil bila belum diatur. Nilai eksplisit pengguna dipertahankan, termasuk nol. File Unbound, Samba dan downloader yang dikenali sebagai keluaran ALL-AI dapat dimigrasikan melalui transaksi file. Perubahan lokal yang tidak dikenali menghentikan penimpaan.
 
-REFRESH tetap memperingatkan pada 15% RAM tersedia, sekitar 120 MiB dari 803 MiB dan 276 MiB dari 1843 MiB. Pengaman APT 384 MiB, Shinobi 640 MiB, cadangan eMMC, urutan Shinobi sebelum Tailscale dan konfigurasi ZRAM tetap berlaku pada kedua profil. Angka cache tidak membatasi seluruh memori proses.
+REFRESH tetap memperingatkan pada 15% RAM tersedia, sekitar 120 MiB dari 803 MiB dan 276 MiB dari 1843 MiB. Pengaman APT sesuai profil, Shinobi 640 MiB, cadangan eMMC, urutan Shinobi sebelum Tailscale dan konfigurasi ZRAM tetap berlaku pada kedua profil. Angka cache tidak membatasi seluruh memori proses.
 
 ### Melanjutkan setelah penolakan APT
 
@@ -307,7 +307,7 @@ dig @"$IP_LAN" example.org A +tcp +short
 getent ahostsv4 example.org
 ```
 
-Lanjutkan dengan `sudo bash ALL-AI --install` atau pilih modul yang tersisa. Pengaman kapasitas tetap berlaku. Pada pengukuran awal 576 MiB RAM tersedia, batas umum 384 MiB terpenuhi. Shinobi baru memerlukan sedikitnya 640 MiB tersedia saat tahap tersebut dijalankan. Tunda Tailscale bila Shinobi belum selesai.
+Lanjutkan dengan `sudo bash ALL-AI --install` atau pilih modul yang tersisa. Pengaman kapasitas tetap berlaku. Pada pengukuran awal 576 MiB RAM tersedia, batas profil 320 MiB terpenuhi. Shinobi baru memerlukan sedikitnya 640 MiB tersedia saat tahap tersebut dijalankan. Tunda Tailscale bila Shinobi belum selesai.
 
 ### Cara menjaga DNS dan melakukan rollback
 

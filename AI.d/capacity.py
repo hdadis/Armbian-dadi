@@ -110,18 +110,25 @@ def package_sizes(report, capture, metadata=None):
     return compressed, unpacked
 
 
-def check(extra=0, apply=True, min_ram=384):
+def check(extra=0, apply=True, min_ram=None):
+    mem = memory()
+    if min_ram is None:
+        min_ram = 320 if 0 < mem.get("MemTotal", 0) <= 1024 else 384
     if TEST_LOW_RAM:
         min_ram = min(min_ram, 256)
         print("Mode uji CCTV: batas RAM 256 MiB; risiko OOM tetap ada.")
-    mem = memory()
     free = shutil.disk_usage("/").free // MIB
     required = FLOOR + STAGING + (extra + MIB - 1) // MIB
     print(
         f"Root {free} MiB bebas, anggaran {required} MiB termasuk cadangan. RAM tersedia {mem['MemAvailable']} MiB."
     )
     if free < required or mem["MemAvailable"] < min_ram:
-        message = f"Tunda tahap ini. Perlu root {required} MiB dan RAM tersedia {min_ram} MiB, tanpa menghitung swap."
+        reasons = []
+        if free < required:
+            reasons.append(f"eMMC {free} MiB tersedia, perlu {required} MiB")
+        if mem["MemAvailable"] < min_ram:
+            reasons.append(f"RAM {mem['MemAvailable']} MiB tersedia, perlu {min_ram} MiB tanpa swap")
+        message = "Tunda tahap ini. " + ". ".join(reasons)
         if apply:
             raise ValueError(message)
         print(message)

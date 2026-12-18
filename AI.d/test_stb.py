@@ -185,3 +185,34 @@ class FreshInstall(unittest.TestCase):
             self.assertIn("Error-Mode=any update", lines[1])
             self.assertIn("--branch ai/armbian-optimization", lines[3])
             self.assertEqual(lines[-1], "ALL-AI --install --independent-tailscale")
+
+
+class InstallLimits(unittest.TestCase):
+    def test_hg680p_capacity(self):
+        mem = dict(MemTotal=803, MemAvailable=377, SwapFree=367)
+        with patch.object(app.capacity, "memory", return_value=mem), patch.object(
+                app.capacity.shutil, "disk_usage", return_value=Args(free=3753 * 2**20)):
+            app.capacity.check(274 * 2**20)
+            with self.assertRaisesRegex(ValueError, "perlu 640"):
+                app.capacity.check(min_ram=640)
+            mem["MemTotal"] = 1843
+            with self.assertRaisesRegex(ValueError, "perlu 384"):
+                app.capacity.check()
+            mem.update(MemTotal=803, MemAvailable=320)
+            app.capacity.check()
+            mem["MemAvailable"] = 319
+            with self.assertRaisesRegex(ValueError, "RAM 319 MiB tersedia, perlu 320"):
+                app.capacity.check()
+
+    def test_database_unit_query(self):
+        with patch.object(app, "capture", return_value="nginx.service enabled") as query:
+            self.assertFalse(app.database_units_present())
+            for name in ("mariadb.service", "mysql.service", "mysqld@.service"):
+                query.return_value = name + " disabled"
+                self.assertTrue(app.database_units_present())
+            query.return_value = ""
+            with self.assertRaises(ValueError):
+                app.database_units_present()
+            query.side_effect = ValueError("systemctl gagal")
+            with self.assertRaisesRegex(ValueError, "systemctl gagal"):
+                app.database_units_present()
