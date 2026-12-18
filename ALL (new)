@@ -1426,6 +1426,65 @@ def database_units_present():
                for line in rows.splitlines() if line.strip())
 
 
+def shinobi_interactive(script):
+    """Relay the official installer. Answer only the three recognized prompts once."""
+    import pty
+    import select
+    import struct
+    import termios
+    import fcntl
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return run("sh", str(script))
+    pending = bytearray()
+    answered = set()
+    size = os.get_terminal_size(1)
+    menu = (
+        r"Select your OS\s+If your OS is not on the list then please refer to the docs\."
+        r"\s+=+\s+1\. Ubuntu - Fast and Touchless\s+2\. Ubuntu - Advanced\s+"
+        r"3\. [^\n]+\s+4\. [^\n]+\s+5\. [^\n]+\s+6\. [^\n]+\s+7\. [^\n]+\s+"
+        r"8\. [^\n]+\s+9\. Bazzite / Fedora Atomic - Rootless Podman \(Experimental\)\s+={5,}"
+    )
+    prompts = (
+        ("os", menu, b"1\n"),
+        ("dev", r"Install the Development branch\?\s+\(y\)es or \(N\)o\? Default\s*:\s*No", b"y\n"),
+        ("ipv6", r"Shinobi - Do you want to temporarily disable IPv6\?\s+"
+         r"Sometimes IPv6 causes Ubuntu package updates to fail\. Only do this if your machine doesn't rely on IPv6\."
+         r"\s+\(y\)es or \(N\)o", b"y\n"),
+    )
+    first = True
+
+    def relay(fd):
+        nonlocal first
+        data = os.read(fd, 4096)
+        if first:
+            first = False
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", size.lines, size.columns, 0, 0))
+        if not data or len(answered) == len(prompts):
+            return data
+        pending.extend(data)
+        del pending[:-4096]
+        text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", pending.decode(errors="replace")).replace("\r", "")
+        for key, pattern, reply in prompts:
+            if key not in answered and re.search(r"(?:^|\n)[ \t]*" + pattern + r"\s*\Z", text):
+                if select.select([fd, 0], [], [], 0.2)[0]:
+                    break
+                os.write(fd, reply)
+                answered.add(key)
+                pending.clear()
+                break
+        return data
+
+    def manual(fd):
+        pending.clear()
+        return os.read(fd, 1024)
+
+    status = pty.spawn(["sh", str(script)], relay, manual)
+    code = os.waitstatus_to_exitcode(status)
+    if code:
+        raise sp.CalledProcessError(code, ["sh", str(script)])
+
+
 def shinobi(apply, approved=None, test=False):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
         print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
@@ -1470,7 +1529,7 @@ def shinobi(apply, approved=None, test=False):
         )
         checked(script, SHASUM)
         run("sh", "-n", str(script))
-        run("sh", str(script))
+        shinobi_interactive(script)
         need(
             Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
             "Verifikasi Shinobi manual",
