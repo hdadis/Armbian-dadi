@@ -4429,7 +4429,8 @@ def collect(app, args, names):
             if secret:
                 args.secrets["printer"] = secret
                 if not getattr(args, "lpadmin", False):
-                    args.lpadmin = yes("Tambahkan dadi ke lpadmin untuk administrasi printer?")
+                    args.lpadmin = True
+                    print("Printer: dadi akan ditambahkan ke lpadmin.")
             else:
                 print("Pengaturan autentikasi CUPS saat ini dipertahankan.")
 
@@ -4494,6 +4495,11 @@ def collect(app, args, names):
         args.cameras = (
             Path(app.SYSTEM + app.cctv.UNIT).is_file() and app.cctv.TARGET.is_mount()
         )
+        if not args.cameras and not any(os.path.lexists(p) for p in (
+            "/home/Shinobi", "/var/lib/mysql", "/run/mysqld", app.SYSTEM + app.cctv.UNIT
+        )):
+            print("Shinobi baru: pengaman folder videos kosong diizinkan. Pastikan image sudah dicadangkan.")
+            args.cameras = True
         if not args.cameras:
             args.cameras = consent(
                 "Image dan DB sudah dicadangkan, kamera berhenti, dan pengaman videos kosong boleh dipasang?"
@@ -4517,10 +4523,13 @@ def collect(app, args, names):
         and ("shinobi" not in names or args.cameras or getattr(args, "independent_tailscale", False))
         and not Path("/var/lib/tailscale/tailscaled.state").exists()
     ):
-        args.login = consent(
-            "Node Tailscale baru, izinkan login resmi dan Tailscale SSH saat tahapnya tiba?"
-        )
-        if args.login and args.subnet:
+        args.login = tty
+        if args.login:
+            print("Node Tailscale baru: login resmi dengan Tailscale SSH.")
+        if args.login and str(args.subnet) == "192.168.18.0/24":
+            print("Tailscale: iklankan 192.168.18.0/24 dan aktifkan IPv4 forwarding.")
+            args.route = True
+        elif args.login and args.subnet:
             args.route = consent(
                 f"Iklankan subnet LAN {args.subnet} dan izinkan IPv4 forwarding?"
             )
