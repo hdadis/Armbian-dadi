@@ -1667,6 +1667,56 @@ def setup_refresh():
     )
 
 
+def prepare_assets(args, name, folder):
+    app = sys.modules[__name__]
+    if name == "downloader":
+        if deploy.active(app, "aria2"):
+            raise deploy.Pending("Aria2 lama aktif")
+        deploy.prompt_credentials(app, "2", ["aria.conf"])
+        deploy.install_ytdlp(app, folder)
+        args.prepared_ytdlp = True
+    elif ((name == "adguard" and not AGH.exists() and not (AGH.parent / "AdGuardHome").exists())
+          or (name == "ariang" and digest(current(Path("/var/www/all-ai-ariang/index.html")))
+              != ariang_link.INDEX_SHA)):
+        deploy.artifact(app, args, name, folder)
+        args.prepared_archives[name] = args.archive, args.sha256
+
+
+def verify_profile(results):
+    """Recheck persistent units after the last activation. Ignore oneshot jobs."""
+    app = sys.modules[__name__]
+    tunnel = "ai-cloudflared" if (credentials.ROOT / "tunnel").is_file() else "cloudflared"
+    expected = {
+        "unbound": ("unbound",), "adguard": ("AdGuardHome", "nginx"),
+        "samba": ("smbd",), "printer": ("cups", "avahi-daemon"),
+        "nginx": ("nginx",), "nes": ("nginx",), "ariang": ("nginx",),
+        "downloader": ("ai-aria2",), "cloudflared": (tunnel,),
+        "tailscale": ("tailscaled",), "refresh": schedules.TIMERS,
+        "telegram": ("ai-monitor",),
+    }
+    print("Verifikasi akhir. Beban sistem 1/5/15 menit:", *os.getloadavg())
+    for name, units in expected.items():
+        if results.get(name) != "selesai":
+            continue
+        try:
+            inactive = [unit for unit in units if not deploy.active(app, unit)]
+            need(not inactive, "Unit tidak aktif: " + ", ".join(inactive))
+            if name == "unbound":
+                deploy.verify_unbound(app)
+            elif name == "adguard":
+                localdns.verify_adguard(app)
+        except (ValueError, OSError, sp.SubprocessError) as exc:
+            results[name] = "gagal verifikasi: " + str(exc)
+
+
+def save_progress(names, results):
+    # Never persist answers, tokens, exception text or vendor command arguments.
+    trusted(STATE)
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    states = {name: results.get(name, "menunggu").split()[0].rstrip(":") for name in names}
+    atomic(STATE / "install-progress.json", json.dumps(states).encode(), 0o600)
+
+
 def main():
     cli = argparse.ArgumentParser()
     group = cli.add_mutually_exclusive_group()

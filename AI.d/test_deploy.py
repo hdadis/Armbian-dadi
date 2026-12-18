@@ -87,7 +87,9 @@ class Guided(unittest.TestCase):
             d, "ensure"
         ) as ensure:
             d.install(fake, options())
-            self.assertEqual([x.args[2] for x in stage.call_args_list], d.ORDER)
+            self.assertEqual([x.args[2] for x in stage.call_args_list],
+                             ["base", "drive", "shinobi"] + [n for n in d.ORDER
+                             if n not in {"base", "drive", "shinobi"}])
             ensure.assert_called_once_with(fake, "nginx", True, reload=True)
 
     def test_declined_switch_no_side_effect(self):
@@ -430,7 +432,7 @@ class Guided(unittest.TestCase):
 
 
 class ShinobiOrder(unittest.TestCase):
-    def guided(self, outcome, answer="", modules=None):
+    def guided(self, outcome, answer="", modules=None, independent=False):
         events = []
         fake = Mock()
         fake.version.return_value = "24.2.0-trunk"
@@ -481,32 +483,37 @@ class ShinobiOrder(unittest.TestCase):
             "builtins.input", side_effect=ask
         ):
             if outcome == "ok":
-                d.install(fake, options(modules=modules or []))
+                d.install(fake, options(modules=modules or [], independent_tailscale=independent))
             elif outcome == "pending":
                 with self.assertRaises(SystemExit) as result:
-                    d.install(fake, options(modules=modules or []))
+                    d.install(fake, options(modules=modules or [], independent_tailscale=independent))
                 self.assertEqual(result.exception.code, 2)
             else:
                 with self.assertRaisesRegex(ValueError, "Tahap tertunda/gagal"):
-                    d.install(fake, options(modules=modules or []))
+                    d.install(fake, options(modules=modules or [], independent_tailscale=independent))
         return events
 
     def test_full_profile_exact_order(self):
-        tail = [
-            "speedtest",
-            "cloudflared",
-            "shinobi",
-            "tailscale",
-            "refresh",
-            "telegram",
-        ]
+        tail = d.ORDER[-6:]
         events = self.guided("ok")
-        self.assertEqual(
-            events[-12:], [step + name for name in tail for step in ("apt:", "stage:")]
-        )
+        expected = []
+        early = {"base", "drive", "shinobi"}
+        for module in d.ORDER:
+            expected.append("apt:" + module)
+            if module in early:
+                expected.append("stage:" + module)
+        expected.extend("stage:" + module for module in d.ORDER if module not in early)
+        self.assertEqual(events, expected)
         self.assertEqual(events.count("apt:tailscale"), 1)
         self.assertNotIn("consent", events)
         self.assertEqual(d.select(list(reversed(tail))), tail)
+
+    def test_independent_full_installer(self):
+        for outcome in ("failed", "pending", "apt"):
+            events = self.guided(outcome, independent=True)
+            self.assertLess(events.index("apt:shinobi"), events.index("apt:tailscale"))
+            self.assertLess(events.index("apt:telegram"), events.index("stage:tailscale"))
+            self.assertEqual(events.count("stage:tailscale"), 1)
 
     def test_default_refuses_after_failure_or_deferral(self):
         for outcome in ("failed", "pending", "apt"):
@@ -515,10 +522,8 @@ class ShinobiOrder(unittest.TestCase):
                 self.assertNotIn("consent", events)
                 self.assertNotIn("apt:tailscale", events)
                 self.assertNotIn("stage:tailscale", events)
-                self.assertEqual(
-                    events[-4:],
-                    ["apt:refresh", "stage:refresh", "apt:telegram", "stage:telegram"],
-                )
+                self.assertEqual(events[-2:], ["stage:refresh", "stage:telegram"])
+                self.assertLess(events.index("apt:telegram"), events.index("stage:unbound"))
 
     def test_no_bypass_when_previous_answer_was_yes(self):
         for outcome in ("failed", "pending"):

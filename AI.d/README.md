@@ -43,7 +43,7 @@ bash ALL-AI --install drive printer samba nes downloader adguard cloudflared
 
 Versi ini dibangun ulang dari temuan audit. Hasil 260 tes versi lama tidak berlaku. Uji lokal memakai Python 3.13 pada x86-64. Pengujian ARM64, reboot, rekaman Shinobi, pemulihan MariaDB, pemakaian RAM dan ketahanan listrik masih diperlukan. Jangan gunakan satu-satunya HDD berisi rekaman untuk uji instalasi. Samba tetap memberi akun terpilih akses tulis ke seluruh volume terdaftar. Gunakan media uji kosong. Tanpa media, modul yang memerlukannya akan tertunda.
 
-Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test_ariang_link test_stb test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
+Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test_staged test_ariang_link test_stb test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
 
 ## Profil FiberHome HG680P
 
@@ -177,15 +177,16 @@ UUID tambahan mengikuti urutan file. Installer menjalankan `ai-drives@boot.servi
 * Ulangi `sudo bash ALL-AI --install` untuk modul yang belum pernah selesai. Binary, paket dan konfigurasi yang sudah sesuai dipakai kembali. Unit CCTV lama dengan UUID tetap hanya dimigrasikan bila cocok dengan keluaran ALL-AI yang dikenali. Perubahan lokal yang tidak dikenali memerlukan tinjauan manual.
 * Untuk membatalkan pemasangan automount baru, hentikan akses, nonaktifkan `sudo systemctl disable ai-drives@boot.service`, pulihkan transaksi terkait dalam urutan terbalik lewat `sudo bash ALL-AI --rollback tx-ID`, lalu jalankan `sudo udevadm control --reload-rules`. Periksa fstab sebelum reboot. Menonaktifkan unit boot saja tidak menonaktifkan aturan hotplug. Rollback tidak melepas mount, menghapus akun atau membatalkan paket.
 
-### Urutan Shinobi dan Tailscale
+### Instalasi lengkap dua tahap untuk HG680P
 
-Enam tahap terakhir profil lengkap berjalan dalam urutan **Speedtest → Cloudflared → Shinobi → Tailscale → REFRESH → Telegram**. Pemilik HG680P pernah mengalami kegagalan installer resmi Shinobi saat Tailscale sudah terpasang. Bila kedua modul dipilih, urutan di atas berlaku sekalipun nama modul ditulis terbalik.
+Jalankan `sudo bash ALL-AI --install --independent-tailscale` untuk semua 17 modul. Jalur `preflight.sh --fresh` menjalankan perintah yang sama. Profil lengkap memakai dua tahap pada RAM 1 dan 2 GB. Instalasi modul tertentu tetap mengikuti alur langsung.
 
-Sumber dan indeks APT vendor dapat disiapkan lebih awal agar simulasi `apt-get -s` dapat menghitung anggaran profil lengkap. Paket Tailscale baru boleh dipasang dan layanannya diaktifkan pada tahap Tailscale. Tahap ini menunggu keberhasilan Shinobi bila keduanya dipilih.
+1. **Paket dan penyimpanan.** Base dan drive disiapkan dahulu. APT berjalan per modul dan installer mengambil arsip sebelum aktivasi. Pengaman sementara policy-rc.d membatasi permintaan start dari transaksi ini untuk layanan baru yang dikenali (Unbound, Nginx, Samba, CUPS, Avahi, p910nd dan Tailscale). Kebijakan administrator yang sudah ada dipertahankan. Paket yang memulai layanan secara langsung, aktivasi socket dan installer pihak ketiga bisa berjalan lebih awal. Layanan lama tidak dihentikan untuk membebaskan RAM. DNS sistem, SSH dan drive tetap dibutuhkan.
+2. **Konfigurasi dan aktivasi.** Setelah seluruh tahap paket dicoba, modul siap dikonfigurasi dan diaktifkan satu per satu. Unbound diuji sebelum AdGuard. Nginx dapat dijalankan untuk filter lokal dan dimuat ulang setelah situs siap. REFRESH dan Telegram diaktifkan di akhir. Kegagalan satu modul tidak menghalangi layanan independen. Tahap akhir memeriksa unit persisten, DNS, RAM, beban sistem dan ruang root. Uji kamera, login, pemindaian dan cetak tetap memerlukan perangkat.
 
-* Bila tahap Shinobi selesai, installer lanjut ke Tailscale.
-* Bila paket, installer resmi atau pengaman rekaman Shinobi gagal atau ditunda, Tailscale otomatis ditunda sebelum pemasangan paket tanpa pertanyaan lanjutan. REFRESH dan Telegram yang dipilih tetap diproses.
-* Untuk mencoba kembali kedua modul gunakan `sudo bash ALL-AI --install shinobi tailscale`. Periksa dahulu jika percobaan sebelumnya meninggalkan instalasi Shinobi parsial. Mode `--prepare` menolak kedua modul dalam satu perintah. Pilihan Tailscale saja tetap tersedia. ALL-AI tidak mencopot atau menghentikan Tailscale yang sudah aktif sebelum instalasi.
+Installer resmi Shinobi berjalan dalam tahap pertama sebelum paket Tailscale dan sebelum aktivasi AdGuard baru. Database atau komponen yang dimulai vendor tidak dihentikan paksa. Ambang RAM vendor tetap 640 MiB. Dengan `--independent-tailscale`, penundaan Shinobi tidak memblokir Tailscale. Tanpa opsi tersebut, aturan tunggu tetap berlaku bila keduanya dipilih.
+
+Status ringkas disimpan di `/var/backups/all-ai/install-progress.json` dengan izin 0600 tanpa kredensial. Status siap berarti tahap paket selesai dan aktivasi masih menunggu. Bila terputus, ulangi perintah lengkap dari checkout yang sama. Installer memeriksa keadaan nyata dan menggunakan kembali paket yang sudah ada. Jangan menjalankan fresh clone lagi. Instalasi vendor parsial memerlukan pemeriksaan tersendiri. Pengaman sementara dilepas melalui finally pada akhir transaksi atau interupsi biasa. Sesudah pemadaman mendadak periksa status dpkg dan policy-rc.d. Pengaman yang tertinggal tidak memblokir sesi lain.
 
 ### Pilihan per komponen
 

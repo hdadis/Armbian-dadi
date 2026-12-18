@@ -1,5 +1,7 @@
 """Automatic installation after a single credential wizard. Never execute legacy installers."""
 
+from contextlib import nullcontext
+import staged
 import ipaddress
 import json
 import os
@@ -61,6 +63,9 @@ def ensure(app, name, changed=False, reload=False):
 
 
 def artifact(app, args, name, folder):
+    if name in getattr(args, "prepared_archives", {}):
+        args.archive, args.sha256 = args.prepared_archives[name]
+        return
     app.capacity.check((96 if name == "adguard" else 16) * 2**20)
     url, sha = ARCHIVES[name]
     dest = folder / url.rsplit("/", 1)[1]
@@ -724,7 +729,8 @@ def stage(app, args, name, folder):
             mount_sshfs(app, args, app.EXT / "Downloads/IDM")
         setup_dest(app, app.account(args.user))
         prompt_credentials(app, "2", ["aria.conf"])
-        install_ytdlp(app, folder)
+        if not getattr(args, "prepared_ytdlp", False):
+            install_ytdlp(app, folder)
     if name == "ariang":
         if active(app, "ariang"):
             raise Pending("AriaNg lama aktif")
@@ -760,6 +766,9 @@ def stage(app, args, name, folder):
                 "Akun Samba belum terverifikasi",
             )
         ensure(app, "smbd", bool(tx), reload=True)
+        if getattr(args, "new_nmbd", False) and app.capture(
+                "systemctl", "is-enabled", "nmbd", optional=True) == "enabled":
+            ensure(app, "nmbd")
     if name == "moc":
         grant_audio(app, args.user)
         print(
@@ -922,6 +931,14 @@ def install(app, options):
             print("MODE UJI: jangan mulai rekaman, awasi RAM/swap dan ruang eMMC.")
         app.run("/bin/bash", str(Path(__file__).with_name("preflight.sh")))
         run_install(app, options, args, names, results)
+    except KeyboardInterrupt:
+        for name in names:
+            if results.get(name, "siap") == "siap":
+                results[name] = "ditunda: instalasi terputus"
+        if names == ORDER:
+            app.save_progress(names, results)
+        print("Instalasi dihentikan. Ulangi perintah instalasi untuk melanjutkan.")
+        raise SystemExit(130) from None
     except (ValueError, OSError, sp.SubprocessError) as exc:
         for name in names:
             results.setdefault(name, "ditunda: " + args.blocked.get(name, "prasyarat gagal"))
@@ -992,67 +1009,94 @@ def run_install(app, options, args, names, results):
         if (set(names) - args.blocked.keys()) & account_names:
             app.credentials.set_linux(app.account(args.user), args.secrets.pop("linux"))
             print("Sandi Linux diubah melalui PAM, di luar rollback file.")
+    full = list(names) == ORDER
     dirty = False
     with tempfile.TemporaryDirectory() as temp:
-        for name in names:
-            print("\n==", name, "==", flush=True)
-            try:
-                if name == "adguard" and results.get("unbound") != "selesai":
-                    raise Pending("selesaikan Unbound dan tes DNS 5335 dahulu")
-                # Package scripts can start tailscaled before stage_tailscale runs.
-                if (
-                    name == "tailscale"
-                    and "shinobi" in names
-                    and not getattr(args, "independent_tailscale", False)
-                    and results.get("shinobi") != "selesai"
-                ):
-                    raise Pending("Shinobi belum selesai. Jalankan bash ALL-AI --install tailscale secara terpisah.")
-                if name in args.blocked:
-                    raise Pending(args.blocked[name])
-                verified_storage(app, args, name)
-                if (
-                    name == "cloudflared"
-                    and Path("/usr/local/bin/cloudflared").exists()
-                    and not app.installed(name)
-                ):
-                    app.capture("cloudflared", "--version")
-                    raise Pending("binary manual dipertahankan")
-                app.apt(
-                    {name},
-                    True,
-                    app.listeners(),
-                    sshfs=bool(name == "downloader" and options.sshfs),
-                    automatic=True,
-                )
-                changed = stage(app, args, name, Path(temp))
-                if name in GROUPS:
-                    dirty = dirty or changed
-                results[name] = "selesai"
-            except Pending as exc:
-                results[name] = "ditunda: " + str(exc)
-            except ValueError as exc:
-                state = "ditunda" if str(exc).startswith(("Tunda tahap ini.", "HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
-                results[name] = state + ": " + str(exc)
-            except Exception as exc:
-                results[name] = "gagal: " + (
-                    str(exc)
-                    if isinstance(
-                        exc,
-                        (ValueError, OSError, sp.CalledProcessError, sp.TimeoutExpired),
-                    )
-                    else type(exc).__name__
-                )
-            args.secrets.pop(name, None)
-            print(name, results[name])
-            if name in GROUPS and name == [n for n in names if n in GROUPS][-1]:
+        early = {"base", "drive", "shinobi"}
+        phases = [("langsung", names)]
+        if full:
+            phases = [("paket", names), ("aktivasi", [n for n in names if n not in early])]
+            args.prepared_archives = {}
+            app.save_progress(names, results)
+        for phase, batch in phases:
+            if full:
+                print("\nTahap", phase, flush=True)
+            for name in batch:
+                if phase == "aktivasi" and results.get(name) != "siap":
+                    continue
+                print("\n==", name, "==", flush=True)
                 try:
-                    if any(results.get(n) == "selesai" for n in GROUPS):
-                        app.capture("nginx", "-t")
-                        ensure(app, "nginx", dirty, reload=True)
+                    if phase != "paket" and name == "adguard" and results.get("unbound") != "selesai":
+                        raise Pending("selesaikan Unbound dan tes DNS 5335 dahulu")
+                    # Package scripts can start tailscaled before stage_tailscale runs.
+                    if (
+                        name == "tailscale"
+                        and "shinobi" in names
+                        and not getattr(args, "independent_tailscale", False)
+                        and results.get("shinobi") != "selesai"
+                    ):
+                        raise Pending("Shinobi belum selesai. Jalankan bash ALL-AI --install tailscale secara terpisah.")
+                    if name in args.blocked:
+                        raise Pending(args.blocked[name])
+                    verified_storage(app, args, name)
+                    if (
+                        name == "cloudflared"
+                        and Path("/usr/local/bin/cloudflared").exists()
+                        and not app.installed(name)
+                    ):
+                        app.capture("cloudflared", "--version")
+                        raise Pending("binary manual dipertahankan")
+                    if phase != "aktivasi":
+                        with staged.hold(app, name) if full else nullcontext() as held:
+                            if full and name == "samba":
+                                args.new_nmbd = "nmbd" in held
+                            app.apt(
+                                {name},
+                                True,
+                                app.listeners(),
+                                sshfs=bool(name == "downloader" and options.sshfs),
+                                automatic=True,
+                            )
+                    if phase == "paket" and name not in early:
+                        app.prepare_assets(args, name, Path(temp))
+                        results[name] = "siap"
+                        print(name, "siap, aktivasi di akhir")
+                        app.save_progress(names, results)
+                        continue
+                    changed = stage(app, args, name, Path(temp))
+                    if name in GROUPS:
+                        dirty = dirty or changed
+                    results[name] = "selesai"
+                except Pending as exc:
+                    results[name] = "ditunda: " + str(exc)
+                except ValueError as exc:
+                    state = "ditunda" if str(exc).startswith(("Tunda tahap ini.", "HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
+                    results[name] = state + ": " + str(exc)
+                except Exception as exc:
+                    results[name] = "gagal: " + (
+                        str(exc)
+                        if isinstance(
+                            exc,
+                            (ValueError, OSError, sp.CalledProcessError, sp.TimeoutExpired),
+                        )
+                        else type(exc).__name__
+                    )
+                args.secrets.pop(name, None)
+                print(name, results[name])
+                if full:
+                    app.save_progress(names, results)
+            if phase != "paket" and any(results.get(n) == "selesai" for n in GROUPS):
+                try:
+                    app.capture("nginx", "-t")
+                    ensure(app, "nginx", dirty, reload=True)
                 except Exception:
                     for n in GROUPS:
                         if results.get(n) == "selesai":
                             results[n] = "gagal aktivasi Nginx"
+        if full:
+            app.verify_profile(results)
+            app.save_progress(names, results)
+            app.capacity.usage(app.SERVICES)
     # Retain indices on partial failure for diagnosis and retry. Configuration-only
     # updates do not trigger either a download or deletion of the APT lists.
     if apt_work and all(results.get(name) == "selesai" for name in names):
