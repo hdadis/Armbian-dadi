@@ -4,6 +4,14 @@ Gunakan checkout lengkap cabang `ai/armbian-optimization`. File asli `AI` tetap 
 
 Jalankan **`sudo bash ALL-AI --install`** dari checkout ini untuk memasang atau melanjutkan profil lengkap. Satu wizard di awal mengumpulkan isian yang belum tersedia. Untuk mengubah nilai tersimpan, gunakan [pusat kredensial](#pusat-kredensial) dengan `sudo bash ALL-AI --credentials`.
 
+## AriaNg langsung terhubung
+
+Sesudah modul downloader dan ariang aktif, jalankan `sudo bash ALL-AI --ariang-link` di terminal pribadi. Klik tautan yang dihasilkan di browser LAN tepercaya. Jika diminta, setujui pengaturan dan muat ulang. AriaNg menyimpan pengaturan di profil browser itu. Selanjutnya gunakan alamat biasa di port 6880. Ulangi untuk browser baru atau setelah token aktif berubah.
+
+Perintah memeriksa alamat lokal, template Nginx, hash UI dan jawaban aria2.getVersion sebelum membuat tautan [Command API](https://ariang.mayswind.net/command-api.html). Backend tetap di loopback. Untuk bind 127.0.0.1 gunakan browser lokal atau tunnel SSH port 6880.
+
+Tautan memuat token dalam fragmen Base64 yang bisa dibaca kembali dan dipakai ulang. Jangan bagikan tautan atau screenshot, jangan masukkan ke log atau bookmark. Hapus tautan dari riwayat browser. HTTP LAN tidak mengenkripsi permintaan RPC. Jika tautan bocor, rotasi lewat `--credentials` menu 2 dan mulai ulang ai-aria2 saat aman. Token tidak disisipkan ke halaman publik atau ringkasan instalasi.
+
 ## Instalasi dan pembaruan STB
 
 Untuk instalasi baru, salin `AI.d/preflight.sh` dari commit yang sama ke STB lewat komputer atau media lokal. Di direktori tujuan yang belum berisi Armbian-dadi, jalankan `sudo bash preflight.sh --fresh SHA_LENGKAP`. Pemeriksaan rute, DNS dan waktu berjalan sebelum APT dan clone. Git mengambil cabang ai/armbian-optimization dan memeriksa asal commit. Sesi instalasi menggunakan checkout terpisah dari ujung cabang. Koneksi HTTPS tetap memakai pemeriksaan sertifikat.
@@ -35,7 +43,7 @@ bash ALL-AI --install drive printer samba nes downloader adguard cloudflared
 
 Versi ini dibangun ulang dari temuan audit. Hasil 260 tes versi lama tidak berlaku. Uji lokal memakai Python 3.13 pada x86-64. Pengujian ARM64, reboot, rekaman Shinobi, pemulihan MariaDB, pemakaian RAM dan ketahanan listrik masih diperlukan. Jangan gunakan satu-satunya HDD berisi rekaman untuk uji instalasi. Samba tetap memberi akun terpilih akses tulis ke seluruh volume terdaftar. Gunakan media uji kosong. Tanpa media, modul yang memerlukannya akan tertunda.
 
-Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test_stb test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
+Jalankan tes offline dari direktori AI.d dengan `python3 -B -m unittest test_ariang_link test_stb test test_adaptive test_apt test_credentials test_deploy test_dns test_hg680p test_refresh test_resume test_rebuild`. Tes audio memerlukan ALSA dan dijalankan terpisah. Hasil pengujian lama di REPORT.md bersifat historis.
 
 ## Profil FiberHome HG680P
 
@@ -389,7 +397,7 @@ Baris pertama opsional. Simulasi memvalidasi input tanpa menyimpan, memanggil pe
 | Menu | Kapan dan bagaimana menggunakannya |
 |---|---|
 | 1 Telegram | Sebelum aktivasi ai-monitor, masukkan token dari BotFather dan ID pengguna pemilik positif. Gunakan satu token untuk satu proses polling. Untuk hanya mengganti ID, tekan Enter pada token. File token dan owner. |
-| 2 Aria2 RPC | Sebelum aktivasi ai-aria2. Pilih y untuk nilai acak 256 bit. Bila memakai AriaNg, lebih praktis memilih Enter dan memasukkan rahasia dari pengelola sandi sendiri, 32–256 huruf, angka, tanda minus atau garis bawah. Gunakan nilai sama pada klien. Nilai acak tidak ditampilkan kembali. File aria.conf. |
+| 2 Aria2 RPC | Sebelum aktivasi ai-aria2. Pilih y untuk nilai acak 256 bit. AriaNg dapat memakai token acak dari aria.conf melalui tautan pribadi sesudah layanan dimulai ulang. |
 | 3 Cloudflare Tunnel | Gunakan token untuk tunnel yang dikelola dari dashboard. Simpan sebelum `--apply cloudflared`. File tunnel dibaca ai-cloudflared melalui LoadCredential dan --token-file. Setelah apply, jalankan `sudo systemctl enable --now ai-cloudflared`. Unit cloudflared lama memblokir setup kedua, gunakan pengelolaan resmi untuk tunnel lama. |
 | 4 Akun dan jaringan | Sebelum apply, tinjau IP/prefix dan gateway terdeteksi. Simpan nama akun Linux biasa yang sudah ada untuk Samba/downloader dan IP bind aplikasi web, NES serta opsi JetDirect. File profile.json. Pilihan --user dan --bind manual lebih diutamakan. Default profil hanya untuk konfigurasi baru. Tidak mengubah akun Linux, alamat interface, DHCP, unit yang sudah ditulis atau rute. |
 | 5 Samba | Setelah paket Samba dipasang, pilih akun Linux biasa. Setelah konfirmasi, smbpasswd -a meminta password langsung, membuat atau mengubah akun Samba saja. Tidak ada salinan password di ALL-AI. |
@@ -405,7 +413,7 @@ Jika unit terkait aktif, wizard menawarkan restart hanya pada unit tersebut. Tun
 
 * Setelah `--apply telegram`, jalankan `sudo systemctl enable --now ai-monitor`. Uji /status melalui chat pribadi pemilik dan pastikan akun lain diabaikan. Pastikan bot lama sudah berhenti. Untuk migrasi gunakan --install telegram.
 * Sebelum `--apply downloader`, pastikan /mnt/External/Downloads/IDM tersedia pada USB atau mount jaringan dan dapat ditulis oleh akun yang dipilih. Gunakan akun khusus tanpa sudo, jangan beri pengguna lain hak menulis di direktori tersebut.
-* Setelah apply, uji `ai-download check` sebagai USER lalu `sudo systemctl enable --now ai-aria2`. Pakai `ai-download file URL`, `ai-download video URL`, `ai-download mp3 URL` atau `ai-download m4a URL`. Untuk UI dari komputer LAN, buka `http://IP_LAN:6880/`. Pada AriaNg Settings → RPC, isi RPC Address dengan IP STB, **kolom port aktual 6880** (bukan sekadar Alias), interface `jsonrpc`, protocol Http, method POST, dan Request Headers kosong. Secret Token hanya nilai setelah `rpc-secret=` (tanpa awalan tersebut). Simpan/refresh halaman dan pastikan status Connected. Alias hanya nama tampilan. Port backend 6800 tetap lokal. Respons `Unauthorized` pada tes JSON-RPC tanpa token menunjukkan proxy mencapai backend, bukan autentikasi berhasil. Gunakan LAN tepercaya; HTTP tidak mengenkripsi token. Jangan membuka port ini ke internet atau membagikan token. Lindungi profil browser. Ambang ruang diperiksa saat mulai, bukan kuota berkelanjutan. Pantau kapasitas disk eksternal dan versi yt-dlp.
+* Setelah apply, uji `ai-download check` sebagai USER lalu `sudo systemctl enable --now ai-aria2`. Pakai `ai-download file URL`, `ai-download video URL`, `ai-download mp3 URL` atau `ai-download m4a URL`. Untuk konfigurasi manual dari komputer LAN, buka `http://IP_LAN:6880/`. Pada AriaNg Settings → RPC, isi RPC Address dengan IP STB, **kolom port aktual 6880** (bukan sekadar Alias), interface `jsonrpc`, protocol Http, method POST, dan Request Headers kosong. Secret Token hanya nilai setelah `rpc-secret=` (tanpa awalan tersebut). Simpan/refresh halaman dan pastikan status Connected. Alias hanya nama tampilan. Port backend 6800 tetap lokal. Respons `Unauthorized` pada tes JSON-RPC tanpa token menunjukkan proxy mencapai backend, bukan autentikasi berhasil. Gunakan LAN tepercaya; HTTP tidak mengenkripsi token. Jangan membuka port ini ke internet atau membagikan token. Lindungi profil browser. Ambang ruang diperiksa saat mulai, bukan kuota berkelanjutan. Pantau kapasitas disk eksternal dan versi yt-dlp.
 
 ## Vendor dan Shinobi
 

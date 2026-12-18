@@ -175,6 +175,8 @@ def summary(app, args, results):
     print("\nHasil per modul")
     for name, value in results.items():
         print(name, value)
+    if results.get("ariang") == "selesai":
+        print("Koneksi pertama AriaNg: sudo bash ALL-AI --ariang-link (tautan pribadi)")
     retry = [name for name, result in results.items() if result != "selesai"]
     if retry:
         print("Lanjutkan setelah memperbaiki penyebab: bash ALL-AI --install", *retry)

@@ -584,7 +584,7 @@ def edit(app, choice, dry):
         print("Aktifkan kembali AdGuardHome dan uji login.")
     if choice == "2":
         print(
-            "Perbarui juga pengaturan RPC di AriaNg. Restart dapat memutus unduhan aktif."
+            "Setelah restart, jalankan sudo bash ALL-AI --ariang-link. Restart dapat memutus unduhan aktif."
         )
     if service:
         if app.capture("systemctl", "is-active", service, optional=True) == "active":

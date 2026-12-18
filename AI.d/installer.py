@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 # ALL-AI uses isolated Python (-I). Only import helpers from this checkout.
 sys.path.insert(0, str(HERE))
 import credentials
+import ariang_link
 import refresh
 import deploy
 import schedules
@@ -1664,6 +1665,8 @@ def main():
     for mode in ["audit", "dry-run", "prepare", "apply", "health"]:
         group.add_argument("--" + mode, action="store_true")
     group.add_argument("--rollback", metavar="TX")
+    group.add_argument("--ariang-link", action="store_true",
+                       help="Tampilkan tautan pribadi untuk koneksi AriaNg otomatis")
     cli.add_argument("modules", nargs="*", help=", ".join(PACKAGES))
     for k in ["uuid", "user", "archive", "sha256"]:
         cli.add_argument("--" + k)
@@ -1705,6 +1708,14 @@ def main():
         help="Tambahkan pengecualian domain asli ke AdGuard",
     )
     args = cli.parse_args()
+    if args.ariang_link:
+        need(sys.argv[1:] == ["--ariang-link"], "Gunakan --ariang-link sendiri")
+        need(os.geteuid() == 0, "Gunakan sudo")
+        link = ariang_link.generate(sys.modules[__name__])
+        if sys.stdout.isatty():
+            print("Tautan pribadi berisi kredensial RPC. Jangan bagikan atau kirim screenshot.")
+        print(link)
+        return
     need(not args.force_shinobi or (args.install and "shinobi" in args.modules
          and set(args.modules) <= {"shinobi", "tailscale"}),
          "--force-shinobi hanya untuk --install shinobi [tailscale]")
