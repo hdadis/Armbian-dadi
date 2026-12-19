@@ -815,6 +815,97 @@ HEALTH = Path("/run/all-ai-health.json")
 LAST = Path("/run/all-ai-maintenance.json")
 
 
+
+def boot_check():
+    # ai-health.timer runs 2 minutes after activation. Only recover once per boot.
+    report = Path("/run/all-ai-boot.txt")
+    if report.exists():
+        return
+    issues, started = [], []
+    def run(*args):
+        try:
+            return sp.run(args, stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, timeout=3)
+        except (OSError, sp.TimeoutExpired):
+            return sp.CompletedProcess(args, 1, "")
+    def ok(*args):
+        return run(*args).returncode == 0
+    def mounted(path):
+        return ok("mountpoint", "-q", path)
+    def recover(unit):
+        if "." not in unit:
+            unit += ".service"
+        if not ok("systemctl", "is-enabled", "--quiet", unit):
+            return
+        state = run("systemctl", "is-active", unit).stdout.strip()
+        if state not in ("failed", "inactive"):
+            return
+        if unit == "ai-monitor.service" and run("systemctl","show","-p","ExecMainStatus","--value",unit).stdout.strip()=="78":
+            issues.append("konflik Telegram")
+            return
+        if ok("systemctl", "start", "--no-block", unit):
+            started.append(unit)
+        else:
+            issues.append(unit)
+    for u in ("unbound", "AdGuardHome", "nginx", "smbd", "cups", "avahi-daemon",
+              "saned.socket", "tailscaled", "ai-actions.path", "ai-monitor",
+              "ai-refresh.timer", "ai-full-clean.timer", "ai-adguard-filter.timer",
+              "movie-auth", "movie-search.socket", "movie-duta.timer",
+              "layar.timer", "layar.path", "layar-tv"):
+        recover(u)
+    for u in ("ai-cloudflared", "cloudflared"):
+        if ok("systemctl","is-active","--quiet",u):
+            break
+    else:
+        for u in ("ai-cloudflared", "cloudflared"):
+            if ok("systemctl","is-enabled","--quiet",u):
+                recover(u)
+                break
+    drive = "/mnt/External"
+    if not mounted(drive) and ok("systemctl","is-failed","--quiet","ai-drives@boot.service"):
+        recover("ai-drives@boot.service")
+    if mounted(drive):
+        recover("ai-aria2")
+    else:
+        issues.append("HDD belum terpasang")
+    if Path("/home/Shinobi").is_dir():
+        videos = "/home/Shinobi/videos"
+        if (mounted(drive) and mounted(videos) and
+            ok("test", videos, "-ef", drive + "/Shinobi/videos")):
+            recover("mariadb")
+            for u in ("shinobi","pm2-root"):
+                if ok("systemctl","is-active","--quiet",u):
+                    break
+            else:
+                for u in ("shinobi","pm2-root"):
+                    if ok("systemctl","is-enabled","--quiet",u):
+                        recover(u)
+                        break
+        else:
+            issues.append("CCTV: periksa mount rekaman")
+    for cmd in ("curl","ffmpeg","mocp","speedtest","scanimage"):
+        if not shutil.which(cmd):
+            issues.append(cmd)
+    for _ in range(3):
+        if ok("getent","ahostsv4","api.telegram.org"):
+            break
+        time.sleep(1)
+    else:
+        issues.append("DNS Telegram")
+    if started:
+        time.sleep(3)
+    for u in started:
+        if not ok("systemctl","is-active","--quiet",u):
+            issues.append(u)
+    for label, port in (("NES",8085),("AriaNg",6880),("Movie",8096),("Filter",8181)):
+        if not run("ss","-H","-ltn","sport","=",str(port)).stdout.strip():
+            issues.append(label+" port "+str(port))
+    text = "STB · pemeriksaan boot\nDiminta mulai: " + (", ".join(started) or "tidak ada")
+    text += "\nPerlu diperiksa: " + (", ".join(issues) or "tidak ada")
+    with tempfile.NamedTemporaryFile(mode="w",dir="/run",delete=False) as f:
+        f.write(text)
+        os.fchmod(f.fileno(),0o644)
+    os.replace(f.name, report)
+
 def scheduled(light=False):
     try:
         with exclusive():
@@ -869,6 +960,10 @@ if __name__ == "__main__":
                             ["--manual", "--full"], ["--manual", "--full", "--dry-run"]):
             print(manual("--dry-run" in sys.argv, full="--full" in sys.argv))
         elif sys.argv[1:] == ["--health"]:
+            try:
+                boot_check()
+            except Exception as exc:
+                print("Pemeriksaan boot gagal", type(exc).__name__)
             scheduled(light=True)
         elif len(sys.argv) == 1:
             scheduled()

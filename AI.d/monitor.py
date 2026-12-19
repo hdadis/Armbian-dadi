@@ -19,6 +19,7 @@ REPORT = Path("/run/all-ai-refresh.json")
 RUNTIME = Path("/run/ai-monitor")
 RESULT = Path("/run/ai-monitor-result.json")
 MENU = {
+    "speedtest": "Uji kecepatan internet",
     "ipaddress": "IP",
     "status": "Status",
     "devices": "Devices",
@@ -98,6 +99,37 @@ def status():
     )
 
 
+
+def speed_test():
+    if not shutil.which("speedtest"):
+        return "Speedtest belum terpasang."
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            result = sp.run(["speedtest", "--format=json", "--progress=no"],
+                env=dict(os.environ, HOME=home, XDG_CONFIG_HOME=home),
+                stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, timeout=90)
+        if result.returncode:
+            return "Speedtest gagal. Periksa jaringan dan persetujuan lisensi Ookla di STB."
+        d = json.loads(result.stdout)
+        return ("Speedtest\nISP: {}\nPing: {:.1f} ms\nDownload: {:.2f} Mbps\nUpload: {:.2f} Mbps".format(
+            d["isp"], d["ping"]["latency"], d["download"]["bandwidth"] * 8 / 1e6,
+            d["upload"]["bandwidth"] * 8 / 1e6))
+    except sp.TimeoutExpired:
+        return "Speedtest melewati batas 90 detik."
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Hasil Speedtest tidak tersedia."
+
+
+def boot_notice(api, owner):
+    try:
+        report = Path("/run/all-ai-boot.txt").read_text()
+        marker = RUNTIME / "boot-sent"
+        if not marker.exists():
+            api("sendMessage", chat_id=owner, text=report[:3500])
+            marker.touch()
+    except (OSError, ValueError):
+        pass
+
 def ip_info():
     try:
         private = local(["hostname", "-I"]) or "tidak tersedia"
@@ -159,6 +191,9 @@ class Bot:
         ):
             return
         action = msg["text"][1:]
+        if action == "speedtest":
+            self.progress(msg, "Mengukur kecepatan internet…")
+            return speed_test()
         if action == "status":
             return status()
         if action == "ipaddress":
@@ -235,6 +270,7 @@ def poll(api, owner):
         if not ready:
             (RUNTIME / "ready").write_text(str(os.getpid()))
             ready = True
+        boot_notice(api, owner)
         for update in batch:
             offset = update["update_id"] + 1
             try:

@@ -510,6 +510,9 @@ def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False
             rule = f"@@||{domain}^$important"
             if rule not in rules:
                 rules.append(rule)
+    rules = cfg.setdefault("user_rules", [])
+    if "@@||ipwho.is^" not in rules:
+        rules.append("@@||ipwho.is^")
     if cfg == yaml.safe_load(raw):
         return raw
     # Change only the selected YAML values. Preserve comments and scalar
@@ -1038,7 +1041,7 @@ def modules(plan, args, names, busy):
         plan.managed(
             monitor,
             (HERE / "monitor.py").read_bytes(),
-            prior=(
+            prior=("34df2077dd4940033aa8c9d017c5b77aed82f4eca54554f579701e0c6a27b1dc",
                 "7f8bfeeaac358c5db0ff4f647299c7bb6c045df94b180871f6e0ca1c4613af18",
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
@@ -1579,7 +1582,7 @@ def refresh_files(plan):
     plan.managed(
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
-        prior=(
+        prior=("61b2186e1650e957616db53e20d4cc242aea610cde0d2abcbf9b814279279cdd",
             "9315a895c69a130a3df50ed73b46c800f538b0d6fcf09f713b79fbfc64c26a0b",
                    "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
