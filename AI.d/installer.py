@@ -1041,7 +1041,8 @@ def modules(plan, args, names, busy):
         plan.managed(
             monitor,
             (HERE / "monitor.py").read_bytes(),
-            prior=("34df2077dd4940033aa8c9d017c5b77aed82f4eca54554f579701e0c6a27b1dc",
+            prior=("54d5805dd5c8198898efdcd3d2cf0e5ffc154a5f735694f5d74a74098ca955f6",
+                "34df2077dd4940033aa8c9d017c5b77aed82f4eca54554f579701e0c6a27b1dc",
                 "7f8bfeeaac358c5db0ff4f647299c7bb6c045df94b180871f6e0ca1c4613af18",
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",

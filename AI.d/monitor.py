@@ -23,6 +23,7 @@ MENU = {
     "ipaddress": "IP",
     "status": "Status",
     "devices": "Devices",
+    "deepclean": "Pembersihan penuh dan restart DNS (sama dengan /clean)",
     "clean": "REFRESH dan restart Unbound serta AdGuard Home",
     "restartservices": "Restart smbd dan cups",
 }
@@ -202,7 +203,7 @@ class Bot:
         if action == "devices":
             self.progress(msg, "🔍 Sedang memindai jaringan lokal, mohon tunggu...")
             return request("devices")
-        if action == "clean":
+        if action in ("clean", "deepclean"):
             self.progress(msg, "🧹 Menjalankan REFRESH dan restart DNS...")
             return request("clean")
         if action == "restartservices":
