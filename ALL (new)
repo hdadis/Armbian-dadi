@@ -562,6 +562,9 @@ def dns_config(raw, lists, exceptions=False, bind_hosts=None, reduce_cache=False
             rule = f"@@||{domain}^$important"
             if rule not in rules:
                 rules.append(rule)
+    rules = cfg.setdefault("user_rules", [])
+    if "@@||ipwho.is^" not in rules:
+        rules.append("@@||ipwho.is^")
     if cfg == yaml.safe_load(raw):
         return raw
     # Change only the selected YAML values. Preserve comments and scalar
@@ -1090,7 +1093,8 @@ def modules(plan, args, names, busy):
         plan.managed(
             monitor,
             (HERE / "monitor.py").read_bytes(),
-            prior=(
+            prior=("54d5805dd5c8198898efdcd3d2cf0e5ffc154a5f735694f5d74a74098ca955f6",
+                "34df2077dd4940033aa8c9d017c5b77aed82f4eca54554f579701e0c6a27b1dc",
                 "7f8bfeeaac358c5db0ff4f647299c7bb6c045df94b180871f6e0ca1c4613af18",
                 "8e297270258923793b9328001f1a495380de2446b93939f08ef5300f7847d9ce",
                 "a565c1430bd512c2819c4752f75cb7c5b7057e743c8ad3fdcc3bd3dbf05498ad",
@@ -1435,16 +1439,16 @@ def shinobi_interactive(script):
     import termios
     import fcntl
 
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not (sys.stdin.isatty()):
         return run("sh", str(script))
     pending = bytearray()
     answered = set()
-    size = os.get_terminal_size(1)
+    size = os.get_terminal_size(0)
+    # Match the actual choice, independent of the other distributions.
     menu = (
-        r"Select your OS\s+If your OS is not on the list then please refer to the docs\."
-        r"\s+=+\s+1\. Ubuntu - Fast and Touchless\s+2\. Ubuntu - Advanced\s+"
-        r"3\. [^\n]+\s+4\. [^\n]+\s+5\. [^\n]+\s+6\. [^\n]+\s+7\. [^\n]+\s+"
-        r"8\. [^\n]+\s+9\. Bazzite / Fedora Atomic - Rootless Podman \(Experimental\)\s+={5,}"
+        r"Select your OS[ \t]*\n(?:[^\n]*\n){0,5}?"
+        r"[ \t]*1\.[ \t]+Ubuntu[ \t]*-[ \t]*Fast and Touchless[ \t]*\n"
+        r"(?:[^\n]*\n){0,32}?[ \t]*={5,}[ \t]*"
     )
     prompts = (
         ("os", menu, b"1\n"),
@@ -1471,6 +1475,8 @@ def shinobi_interactive(script):
                 if select.select([fd, 0], [], [], 0.2)[0]:
                     break
                 os.write(fd, reply)
+                if key == "os":
+                    data += b"\r\nALL-AI: otomatis memilih 1 (Ubuntu - Fast and Touchless)\r\n"
                 answered.add(key)
                 pending.clear()
                 break
@@ -1691,7 +1697,7 @@ def refresh_files(plan):
     plan.managed(
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
-        prior=(
+        prior=("61b2186e1650e957616db53e20d4cc242aea610cde0d2abcbf9b814279279cdd",
             "9315a895c69a130a3df50ed73b46c800f538b0d6fcf09f713b79fbfc64c26a0b",
                    "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
@@ -7375,9 +7381,11 @@ REPORT = Path("/run/all-ai-refresh.json")
 RUNTIME = Path("/run/ai-monitor")
 RESULT = Path("/run/ai-monitor-result.json")
 MENU = {
+    "speedtest": "Uji kecepatan internet",
     "ipaddress": "IP",
     "status": "Status",
     "devices": "Devices",
+    "deepclean": "Pembersihan penuh dan restart DNS (sama dengan /clean)",
     "clean": "REFRESH dan restart Unbound serta AdGuard Home",
     "restartservices": "Restart smbd dan cups",
 }
@@ -7454,6 +7462,37 @@ def status():
     )
 
 
+
+def speed_test():
+    if not shutil.which("speedtest"):
+        return "Speedtest belum terpasang."
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            result = sp.run(["speedtest", "--format=json", "--progress=no"],
+                env=dict(os.environ, HOME=home, XDG_CONFIG_HOME=home),
+                stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, timeout=90)
+        if result.returncode:
+            return "Speedtest gagal. Periksa jaringan dan persetujuan lisensi Ookla di STB."
+        d = json.loads(result.stdout)
+        return ("Speedtest\nISP: {}\nPing: {:.1f} ms\nDownload: {:.2f} Mbps\nUpload: {:.2f} Mbps".format(
+            d["isp"], d["ping"]["latency"], d["download"]["bandwidth"] * 8 / 1e6,
+            d["upload"]["bandwidth"] * 8 / 1e6))
+    except sp.TimeoutExpired:
+        return "Speedtest melewati batas 90 detik."
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Hasil Speedtest tidak tersedia."
+
+
+def boot_notice(api, owner):
+    try:
+        report = Path("/run/all-ai-boot.txt").read_text()
+        marker = RUNTIME / "boot-sent"
+        if not marker.exists():
+            api("sendMessage", chat_id=owner, text=report[:3500])
+            marker.touch()
+    except (OSError, ValueError):
+        pass
+
 def ip_info():
     try:
         private = local(["hostname", "-I"]) or "tidak tersedia"
@@ -7515,6 +7554,9 @@ class Bot:
         ):
             return
         action = msg["text"][1:]
+        if action == "speedtest":
+            self.progress(msg, "Mengukur kecepatan internet…")
+            return speed_test()
         if action == "status":
             return status()
         if action == "ipaddress":
@@ -7523,7 +7565,7 @@ class Bot:
         if action == "devices":
             self.progress(msg, "🔍 Sedang memindai jaringan lokal, mohon tunggu...")
             return request("devices")
-        if action == "clean":
+        if action in ("clean", "deepclean"):
             self.progress(msg, "🧹 Menjalankan REFRESH dan restart DNS...")
             return request("clean")
         if action == "restartservices":
@@ -7591,6 +7633,7 @@ def poll(api, owner):
         if not ready:
             (RUNTIME / "ready").write_text(str(os.getpid()))
             ready = True
+        boot_notice(api, owner)
         for update in batch:
             offset = update["update_id"] + 1
             try:
@@ -9209,6 +9252,97 @@ HEALTH = Path("/run/all-ai-health.json")
 LAST = Path("/run/all-ai-maintenance.json")
 
 
+
+def boot_check():
+    # ai-health.timer runs 2 minutes after activation. Only recover once per boot.
+    report = Path("/run/all-ai-boot.txt")
+    if report.exists():
+        return
+    issues, started = [], []
+    def run(*args):
+        try:
+            return sp.run(args, stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, timeout=3)
+        except (OSError, sp.TimeoutExpired):
+            return sp.CompletedProcess(args, 1, "")
+    def ok(*args):
+        return run(*args).returncode == 0
+    def mounted(path):
+        return ok("mountpoint", "-q", path)
+    def recover(unit):
+        if "." not in unit:
+            unit += ".service"
+        if not ok("systemctl", "is-enabled", "--quiet", unit):
+            return
+        state = run("systemctl", "is-active", unit).stdout.strip()
+        if state not in ("failed", "inactive"):
+            return
+        if unit == "ai-monitor.service" and run("systemctl","show","-p","ExecMainStatus","--value",unit).stdout.strip()=="78":
+            issues.append("konflik Telegram")
+            return
+        if ok("systemctl", "start", "--no-block", unit):
+            started.append(unit)
+        else:
+            issues.append(unit)
+    for u in ("unbound", "AdGuardHome", "nginx", "smbd", "cups", "avahi-daemon",
+              "saned.socket", "tailscaled", "ai-actions.path", "ai-monitor",
+              "ai-refresh.timer", "ai-full-clean.timer", "ai-adguard-filter.timer",
+              "movie-auth", "movie-search.socket", "movie-duta.timer",
+              "layar.timer", "layar.path", "layar-tv"):
+        recover(u)
+    for u in ("ai-cloudflared", "cloudflared"):
+        if ok("systemctl","is-active","--quiet",u):
+            break
+    else:
+        for u in ("ai-cloudflared", "cloudflared"):
+            if ok("systemctl","is-enabled","--quiet",u):
+                recover(u)
+                break
+    drive = "/mnt/External"
+    if not mounted(drive) and ok("systemctl","is-failed","--quiet","ai-drives@boot.service"):
+        recover("ai-drives@boot.service")
+    if mounted(drive):
+        recover("ai-aria2")
+    else:
+        issues.append("HDD belum terpasang")
+    if Path("/home/Shinobi").is_dir():
+        videos = "/home/Shinobi/videos"
+        if (mounted(drive) and mounted(videos) and
+            ok("test", videos, "-ef", drive + "/Shinobi/videos")):
+            recover("mariadb")
+            for u in ("shinobi","pm2-root"):
+                if ok("systemctl","is-active","--quiet",u):
+                    break
+            else:
+                for u in ("shinobi","pm2-root"):
+                    if ok("systemctl","is-enabled","--quiet",u):
+                        recover(u)
+                        break
+        else:
+            issues.append("CCTV: periksa mount rekaman")
+    for cmd in ("curl","ffmpeg","mocp","speedtest","scanimage"):
+        if not shutil.which(cmd):
+            issues.append(cmd)
+    for _ in range(3):
+        if ok("getent","ahostsv4","api.telegram.org"):
+            break
+        time.sleep(1)
+    else:
+        issues.append("DNS Telegram")
+    if started:
+        time.sleep(3)
+    for u in started:
+        if not ok("systemctl","is-active","--quiet",u):
+            issues.append(u)
+    for label, port in (("NES",8085),("AriaNg",6880),("Movie",8096),("Filter",8181)):
+        if not run("ss","-H","-ltn","sport","=",str(port)).stdout.strip():
+            issues.append(label+" port "+str(port))
+    text = "STB · pemeriksaan boot\nDiminta mulai: " + (", ".join(started) or "tidak ada")
+    text += "\nPerlu diperiksa: " + (", ".join(issues) or "tidak ada")
+    with tempfile.NamedTemporaryFile(mode="w",dir="/run",delete=False) as f:
+        f.write(text)
+        os.fchmod(f.fileno(),0o644)
+    os.replace(f.name, report)
+
 def scheduled(light=False):
     try:
         with exclusive():
@@ -9263,6 +9397,10 @@ if __name__ == "__main__":
                             ["--manual", "--full"], ["--manual", "--full", "--dry-run"]):
             print(manual("--dry-run" in sys.argv, full="--full" in sys.argv))
         elif sys.argv[1:] == ["--health"]:
+            try:
+                boot_check()
+            except Exception as exc:
+                print("Pemeriksaan boot gagal", type(exc).__name__)
             scheduled(light=True)
         elif len(sys.argv) == 1:
             scheduled()
