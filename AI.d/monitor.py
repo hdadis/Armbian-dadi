@@ -19,10 +19,10 @@ REPORT = Path("/run/all-ai-refresh.json")
 RUNTIME = Path("/run/ai-monitor")
 RESULT = Path("/run/ai-monitor-result.json")
 MENU = {
-    "speedtest": "Uji kecepatan internet",
     "ipaddress": "IP",
     "status": "Status",
     "devices": "Devices",
+    "speedtest": "Uji kecepatan internet",
     "deepclean": "Pembersihan penuh dan restart DNS (sama dengan /clean)",
     "clean": "REFRESH dan restart Unbound serta AdGuard Home",
     "restartservices": "Restart smbd dan cups",
