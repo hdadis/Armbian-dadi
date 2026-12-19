@@ -1378,6 +1378,63 @@ def database_units_present():
                for line in rows.splitlines() if line.strip())
 
 
+def shinobi_interactive(script):
+    """Relay the official installer. Answer only the recognized OS prompt once."""
+    import pty
+    import select
+    import struct
+    import termios
+    import fcntl
+
+    if not (sys.stdin.isatty()):
+        return run("sh", str(script))
+    pending = bytearray()
+    answered = set()
+    size = os.get_terminal_size(0)
+    # Match the actual choice, independent of the other distributions.
+    menu = (
+        r"Select your OS[ \t]*\n(?:[^\n]*\n){0,5}?"
+        r"[ \t]*1\.[ \t]+Ubuntu[ \t]*-[ \t]*Fast and Touchless[ \t]*\n"
+        r"(?:[^\n]*\n){0,32}?[ \t]*={5,}[ \t]*"
+    )
+    prompts = (
+        ("os", menu, b"1\n"),
+    )
+    first = True
+
+    def relay(fd):
+        nonlocal first
+        data = os.read(fd, 4096)
+        if first:
+            first = False
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", size.lines, size.columns, 0, 0))
+        if not data or len(answered) == len(prompts):
+            return data
+        pending.extend(data)
+        del pending[:-4096]
+        text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", pending.decode(errors="replace")).replace("\r", "")
+        for key, pattern, reply in prompts:
+            if key not in answered and re.search(r"(?:^|\n)[ \t]*" + pattern + r"\s*\Z", text):
+                if select.select([fd, 0], [], [], 0.2)[0]:
+                    break
+                os.write(fd, reply)
+                if key == "os":
+                    data += b"\r\nALL-AI: otomatis memilih 1 (Ubuntu - Fast and Touchless)\r\n"
+                answered.add(key)
+                pending.clear()
+                break
+        return data
+
+    def manual(fd):
+        pending.clear()
+        return os.read(fd, 1024)
+
+    status = pty.spawn(["sh", str(script)], relay, manual)
+    code = os.waitstatus_to_exitcode(status)
+    if code:
+        raise sp.CalledProcessError(code, ["sh", str(script)])
+
+
 def shinobi(apply, approved=None, test=False):
     if Path("/home/Shinobi/INSTALL/installed.txt").is_file():
         print("Shinobi sudah ada, periksa penyimpanan rekaman standar")
@@ -1422,7 +1479,7 @@ def shinobi(apply, approved=None, test=False):
         )
         checked(script, SHASUM)
         run("sh", "-n", str(script))
-        run("sh", str(script))
+        shinobi_interactive(script)
         need(
             Path("/home/Shinobi/INSTALL/installed.txt").is_file(),
             "Verifikasi Shinobi manual",

@@ -1439,16 +1439,16 @@ def shinobi_interactive(script):
     import termios
     import fcntl
 
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not (sys.stdin.isatty()):
         return run("sh", str(script))
     pending = bytearray()
     answered = set()
-    size = os.get_terminal_size(1)
+    size = os.get_terminal_size(0)
+    # Match the actual choice, independent of the other distributions.
     menu = (
-        r"Select your OS\s+If your OS is not on the list then please refer to the docs\."
-        r"\s+=+\s+1\. Ubuntu - Fast and Touchless\s+2\. Ubuntu - Advanced\s+"
-        r"3\. [^\n]+\s+4\. [^\n]+\s+5\. [^\n]+\s+6\. [^\n]+\s+7\. [^\n]+\s+"
-        r"8\. [^\n]+\s+9\. Bazzite / Fedora Atomic - Rootless Podman \(Experimental\)\s+={5,}"
+        r"Select your OS[ \t]*\n(?:[^\n]*\n){0,5}?"
+        r"[ \t]*1\.[ \t]+Ubuntu[ \t]*-[ \t]*Fast and Touchless[ \t]*\n"
+        r"(?:[^\n]*\n){0,32}?[ \t]*={5,}[ \t]*"
     )
     prompts = (
         ("os", menu, b"1\n"),
@@ -1475,6 +1475,8 @@ def shinobi_interactive(script):
                 if select.select([fd, 0], [], [], 0.2)[0]:
                     break
                 os.write(fd, reply)
+                if key == "os":
+                    data += b"\r\nALL-AI: otomatis memilih 1 (Ubuntu - Fast and Touchless)\r\n"
                 answered.add(key)
                 pending.clear()
                 break
