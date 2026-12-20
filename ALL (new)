@@ -2801,6 +2801,7 @@ def canon_printer(app):
         with urllib.request.urlopen(url, timeout=20) as response:
             return response.read(1024 * 1024)
 
+    fallback = False
     found = models()
     if found:
         return verify_canon(found)
@@ -2813,6 +2814,7 @@ def canon_printer(app):
         if os_info.get("ID") == "ubuntu" and re.fullmatch("[a-z]+", suite):
             arch = app.capture("dpkg", "--print-architecture")
             app.need(re.fullmatch("[a-z0-9-]+", arch), "Arsitektur tidak valid")
+            fallback = suite == "noble" and arch == "arm64"
             base = "https://ppa.launchpadcontent.net/thierry-f/fork-michael-gruz/ubuntu"
             meta = json.loads(download("https://api.launchpad.net/1.0/~thierry-f/+archive/ubuntu/fork-michael-gruz"))
             key = meta["signing_key_fingerprint"]
@@ -2840,6 +2842,27 @@ def canon_printer(app):
                 install(pkg, "-o", "Dir::Etc::sourceparts=" + str(parts))
     except errors + (AttributeError, TypeError) as exc:
         print("Peringatan PPA Canon:", exc)
+    if fallback and not app.installed(pkg):
+        import hashlib
+
+        # Exact Noble ARM64 build verified against the signed PPA index.
+        filename = "cnijfilter2_6.81-2404B_arm64.deb"
+        expected = "1cc4e0fae65da4d813fcfb35a9763fa8ee7a2e867de19ea84f9034bdff51fd0b"
+        try:
+            print("Canon G2070: mencoba unduhan langsung untuk Noble ARM64.")
+            data = download(f"{base}/pool/main/c/cnijfilter2/{filename}")
+            app.need(hashlib.sha256(data).hexdigest() == expected,
+                     "SHA-256 driver Canon tidak cocok. Paket ditolak.")
+            with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="canon-deb-") as tmp:
+                root = Path(tmp)
+                deb = root / filename
+                deb.write_bytes(data)
+                deb.chmod(0o644)
+                root.chmod(0o755)
+                app.run("apt-get", "install", "-y", "--no-remove",
+                        "--no-install-recommends", str(deb))
+        except errors as exc:
+            print("Peringatan unduhan langsung Canon:", exc)
     verify_canon(models())
 
 
