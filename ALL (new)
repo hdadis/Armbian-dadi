@@ -2127,6 +2127,315 @@ END_ALL_NEW
 
 # ===== 02 | Instalasi bertahap, RAM dan ruang eMMC =====
 
+# --- AI.d/stb_dns.py ---
+cat > "$work/AI.d/stb_dns.py" <<'END_ALL_NEW'
+"""Dua profil HG680P. Jangan ubah alamat sesi SSH yang sedang berjalan."""
+import ipaddress, json, os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+PROFILES = {"74:51:BA:0F:2E:E1": "192.168.18.2", "00:15:18:01:81:31": "192.168.18.20"}
+GW = "192.168.18.1"
+NET = Path("/etc/network/interfaces")
+MACFILE = Path("/sys/class/net/eth0/address")
+LOCAL = "127.0.0.1:5335"
+
+def require(ok,msg):
+    if not ok: raise ValueError(msg)
+
+def run(*args,timeout=30):
+    p=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                     text=True,errors="replace",timeout=timeout)
+    if p.returncode:
+        if args[0]=="unbound-checkconf": print(p.stderr.strip()[:450])
+        raise ValueError("Gagal menjalankan "+" ".join(args[:3]))
+    return p.stdout.strip()
+
+def secure(p):
+    s=p.lstat()
+    require(p.resolve()==p and p.is_file() and s.st_nlink==1 and not s.st_uid and not s.st_mode&0o022,
+            "Periksa kepemilikan, izin atau symlink "+str(p))
+    for parent in p.parents:
+        st=parent.stat()
+        require(not st.st_uid and not st.st_mode&0o022,"Direktori tidak aman "+str(parent))
+
+def atomic(p,data,source):
+    st=source.stat()
+    fd,name=tempfile.mkstemp(dir=p.parent,prefix=".dns-stb-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(data)
+            os.fchown(f.fileno(),st.st_uid,st.st_gid)
+            os.fchmod(f.fileno(),st.st_mode&0o777)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name,p)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+def dig(host,port,name,kind="A"):
+    return run("dig","@"+host,"-p",str(port),name,kind,"+dnssec","+time=4","+tries=1",
+               "+noall","+comments","+answer",timeout=7)
+
+def test_local():
+    sockets=run("ss","-H","-lntu","sport = :5335")
+    rows=[s.split() for s in sockets.splitlines()]
+    require({r[0] for r in rows}=={"udp","tcp"} and all(r[4]==LOCAL for r in rows),
+            "Port 5335 tidak terbatas ke localhost TCP dan UDP atau belum aktif.")
+    result=dig("127.0.0.1",5335,"cloudflare.com.")
+    require("status: NOERROR" in result and re.search(r"flags:[^;]*\bad\b",result),
+            "DNSSEC lokal belum memberi flag ad.")
+    require("status: SERVFAIL" in dig("127.0.0.1",5335,"dnssec-failed.org."),
+            "Uji penolakan DNSSEC gagal.")
+    require('"dot"' in dig("127.0.0.1",5335,"proto.on.quad9.net.","TXT"),"Quad9 belum mengonfirmasi DoT.")
+    print("OK | Unbound localhost TCP/UDP 5335, DNSSEC valid dan invalid, Quad9 DoT")
+
+def test_agh(IP):
+    require('"dot"' in dig(IP,53,"proto.on.quad9.net.","TXT"),"DoT melalui AdGuard belum terkonfirmasi.")
+    require("status: NOERROR" in dig(IP,53,"google.com."),"Resolusi AdGuard gagal.")
+    print("OK | AdGuard Home",IP,"port 53 dan Quad9 DoT")
+
+def retry(check):
+    for i in range(4):
+        try: return check()
+        except (ValueError,subprocess.TimeoutExpired):
+            if i==3: raise
+            time.sleep(2)
+
+def make_net(text, MAC, IP, dns):
+    # Preserve lo, source, IPv6 and all unrelated stanzas.
+    lines=text.splitlines(keepends=True)
+    starts=[i for i,line in enumerate(lines) if re.match(r"^\s*iface\s+eth0\s+inet\s+",line)]
+    require(len(starts)==1,"Perlu satu profil IPv4 eth0 di /etc/network/interfaces.")
+    start=starts[0]
+    require(lines[start].split() in (["iface","eth0","inet","dhcp"],["iface","eth0","inet","static"]),
+            "Profil eth0 khusus, tidak diubah.")
+    require(any("eth0" in x.split("#")[0].split()[1:] for x in lines if re.match(r"^\s*(auto|allow-hotplug)\s+",x)),
+            "eth0 tidak memiliki auto atau allow-hotplug.")
+    desired=["address "+IP,"netmask 255.255.255.0","gateway "+GW,"dns-nameservers "+" ".join(dns),"hwaddress ether "+MAC]
+    fields={x.split()[0] for x in desired}
+    stop=start+1
+    keep=[]
+    while stop<len(lines):
+        line=lines[stop]
+        words=line.split("#")[0].split()
+        if words and words[0] in ("iface","auto","mapping","source","source-directory","no-auto-down","no-scripts") or (words and words[0].startswith("allow-")):
+            break
+        if not words or words[0] not in fields:
+            keep.append(line)
+        else:
+            if words[0]=="hwaddress":
+                require(words[-1].upper() in (MAC, MACFILE.read_text().strip().upper()),"MAC tersimpan berbeda. Tidak ditimpa.")
+            if "#" in line:
+                keep.append("#"+line.split("#",1)[1])
+        stop+=1
+    block="iface eth0 inet static\n"+"".join("    "+x+"\n" for x in desired)
+    return "".join(lines[:start])+block+"".join(keep+lines[stop:])
+
+def write_net(before,after,backup):
+    if before==after: return
+    require(NET.read_text()==before,"Profil berubah saat diperiksa.")
+    shutil.copy2(NET,backup/"interfaces")
+    try:
+        atomic(NET,after.encode(),NET)
+        require(NET.read_text()==after,"Gagal menyimpan profil jaringan.")
+    except BaseException:
+        atomic(NET,before.encode(),backup/"interfaces")
+        raise
+
+    print("Cadangan jaringan:",backup/"interfaces")
+
+
+def active_dns():
+    return run("nmcli","-g","IP4.DNS","device","show","eth0").splitlines()
+
+def set_dns(values,ignore):
+    run("nmcli","device","modify","eth0","ipv4.dns",",".join(values),
+        "ipv4.ignore-auto-dns",ignore)
+
+def snapshot_dns(uuid):
+    ignore=run("nmcli","-g","ipv4.ignore-auto-dns","connection","show","uuid",uuid)
+    require(ignore in ("yes","no"),"Tidak dapat membaca profil DNS semula.")
+    saved=run("nmcli","-g","ipv4.dns","connection","show","uuid",uuid)
+    return dict(uuid=uuid,ignore=ignore,saved=saved.replace(","," ").split(),active=active_dns())
+
+def restore_dns(state):
+    require(profile()==state["uuid"],"Profil aktif berubah selama proses")
+    set_dns(state["saved"],state["ignore"])
+    if active_dns()!=state["active"]:
+        # Pulihkan alamat efektif jika ada perubahan sementara sebelum pemanggilan.
+        set_dns(state["active"],"yes")
+    require(active_dns()==state["active"],"DNS eth0 lama belum kembali")
+    print("OK | DNS eth0 dipulihkan")
+
+
+def choose(mac, interactive):
+    if mac in PROFILES:
+        return mac
+    if not interactive:
+        print("MAC tidak dikenal. Jaringan dipertahankan.")
+        return None
+    print("MAC eth0 tidak dikenal:", mac)
+    for i,(key,addr) in enumerate(PROFILES.items(),1):
+        print(f"{i}. STB {i} | {addr} | {key}")
+    print("3. Pertahankan jaringan (default). Pilih 1/2 hanya untuk perangkat yang sesuai.")
+    try:
+        answer = input("Pilihan profil [3] > ").strip()
+    except EOFError:
+        return None
+    if answer in ("1","2"):
+        return list(PROFILES)[int(answer)-1]
+    return None
+
+
+def profile():
+    uuid = run("nmcli","-g","GENERAL.CON-UUID","device","show","eth0")
+    require(re.fullmatch(r"[0-9a-fA-F-]{36}",uuid),"Profil NetworkManager eth0 tidak aktif.")
+    return uuid
+
+
+def inspect_lan():
+    links=json.loads(run("ip","-j","-4","addr","show","dev","eth0"))
+    ips=[a["local"] for link in links for a in link["addr_info"] if a["scope"]=="global"]
+    require(len(ips)==1 and ips[0] in [a["local"] for link in links for a in link["addr_info"]
+            if a["prefixlen"]==24 and a["local"].startswith("192.168.18.")],
+            "Profil STB memerlukan satu IPv4 eth0 pada 192.168.18.0/24.")
+    routes=json.loads(run("ip","-j","-4","route","show","default","dev","eth0"))
+    require(len(routes)==1 and routes[0].get("gateway")==GW,"Gateway eth0 harus "+GW)
+    return ips[0]
+
+
+def conflict(mac,ip,current):
+    require(not any(row.get("address","").upper()==mac and row.get("ifname")!="eth0"
+                    for row in json.loads(run("ip","-j","link","show"))),"MAC dipakai antarmuka lain.")
+    require(not any(a.get("local")==ip for row in json.loads(run("ip","-j","-4","addr","show"))
+                    if row["ifname"]!="eth0" for a in row["addr_info"]),"IP sudah dipakai antarmuka lain.")
+    if not shutil.which("arping"):
+        run("apt-get","-o","APT::Update::Error-Mode=any","update",timeout=600)
+        run("apt-get","install","--no-remove","--no-install-recommends","-y","iputils-arping",timeout=300)
+    require(run("dpkg-query","-W","-f=${Status}","iputils-arping").endswith("ok installed"),
+            "Perlu iputils-arping untuk pemeriksaan konflik.")
+    try:
+        run("arping","-D","-I","eth0","-c","3","-w","5",ip)
+    except (ValueError,subprocess.TimeoutExpired) as exc:
+        raise ValueError("IP "+ip+" terpakai atau pemeriksaan ARP gagal. Jaringan tidak diubah.") from exc
+    if current!=mac:
+        require(not any(row.get("lladdr","").upper()==mac
+                        for row in json.loads(run("ip","-j","neigh","show","dev","eth0"))),
+                "MAC tujuan sudah terlihat di LAN. Profil dibatalkan.")
+
+
+def save_profile(stb,dns,backup):
+    mac,ip,uuid=stb
+    require(profile()==uuid,"Profil eth0 berubah.")
+    name=run("nmcli","-g","GENERAL.CONNECTION","device","show","eth0")
+    if name=="Ifupdown (eth0)":
+        secure(NET)
+        for f in NET.with_name("interfaces.d").glob("*"):
+            if f.is_file():
+                require(not re.search(r"(?m)^\s*iface\s+eth0\s+inet\s+",f.read_text()),
+                        "Ada profil eth0 tambahan.")
+        before=NET.read_text()
+        after=make_net(before,mac,ip,dns)
+        require(make_net(after,mac,ip,dns)==after,"Profil tidak konsisten.")
+        write_net(before,after,backup)
+        return
+    def get(key):
+        return run("nmcli","-e","no","-g",key,"connection","show","uuid",uuid)
+    require(get("connection.type")=="802-3-ethernet" and get("connection.interface-name") in ("","eth0"),
+            "Bukan profil Ethernet eth0.")
+    require(get("ipv4.method") in ("auto","manual") and not get("ipv4.routes")
+            and len(get("ipv4.addresses").replace(",", " ").split())<=1,"Profil IPv4 khusus dipertahankan.")
+    values={"connection.interface-name":"eth0","connection.autoconnect":"yes",
+            "802-3-ethernet.cloned-mac-address":mac,"ipv4.method":"manual",
+            "ipv4.addresses":ip+"/24","ipv4.gateway":GW,"ipv4.dns":",".join(dns),
+            "ipv4.ignore-auto-dns":"yes"}
+    old={k:get(k) for k in values}
+    if old==values:
+        return
+    (backup/"nm-profile.json").write_text(json.dumps({"uuid":uuid,"settings":old},indent=2))
+    def update(items):
+        run("nmcli","connection","modify","uuid",uuid,
+            *(v for pair in items.items() for v in pair))
+    require(profile()==uuid,"Profil aktif berganti sebelum penulisan.")
+    update(values)
+    try:
+        require(get("ipv4.addresses")==ip+"/24" and get("ipv4.gateway")==GW
+                and get("802-3-ethernet.cloned-mac-address").upper()==mac
+                and get("ipv4.dns").replace(","," ").split()==dns,"Profil tersimpan tidak sesuai.")
+    except BaseException:
+        update(old)
+        raise
+
+
+def prepare(app,options):
+    if not MACFILE.is_file():
+        print("Tanpa eth0, konfigurasi jaringan dipertahankan.")
+        return None
+    current=MACFILE.read_text().strip().upper()
+    mac=choose(current,not options.dry_run and sys.stdin.isatty())
+    if mac is None:
+        return None
+    ip=PROFILES[mac]
+    print("DNS-STB | eth0",mac,"->",ip+"/24","gateway",GW)
+    require(not options.bind or options.bind==ip,"--bind berbeda dari IP profil STB.")
+    active=inspect_lan()
+    if options.dry_run:
+        return None
+    require(shutil.which("nmcli"),"DNS-STB membutuhkan NetworkManager aktif di eth0. Jaringan tidak diubah.")
+    uuid=profile()
+    stb=(mac,ip,uuid)
+    conflict(mac,ip,current)
+    require(profile()==uuid and inspect_lan()==active and MACFILE.read_text().strip().upper()==current,
+            "Jaringan berubah selama pemeriksaan konflik.")
+    if active!=ip or current!=mac:
+        require(not app.AGH.exists() or active==ip,
+                "AdGuard sudah terpasang pada jaringan lama. Migrasi IP layanan perlu ditinjau.")
+        dns=[v for v in active_dns() if v not in (ip,active) and not ipaddress.ip_address(v).is_loopback]
+        require(dns,"DNS sementara dari DHCP tidak tersedia. Jangan ganti IP dulu.")
+        backup=Path(tempfile.mkdtemp(prefix="dns-stb-",dir="/root"))
+        print("Cadangan jaringan:",backup)
+        save_profile(stb,dns,backup)
+        print("Profil disimpan tanpa memutus SSH. Reboot manual, masuk ke",ip,
+              "lalu ulangi perintah instalasi yang sama. DNS lokal belum diaktifkan.")
+        raise SystemExit(2)
+    return stb
+
+
+def finish(app, stb):
+    import yaml
+    mac,ip,uuid=stb
+    require(inspect_lan()==ip and MACFILE.read_text().strip().upper()==mac and profile()==uuid,
+            "Identitas eth0 berubah selama instalasi.")
+    cfg=yaml.safe_load(app.AGH.read_text())["dns"]
+    require(cfg.get("port")==53 and cfg.get("upstream_dns")==[LOCAL] and not cfg.get("upstream_dns_file")
+            and any(x in cfg.get("bind_hosts",[]) for x in (ip,"0.0.0.0")),
+            "AdGuard belum melayani profil STB melalui Unbound.")
+    run("unbound-checkconf")
+    retry(test_local)
+    retry(lambda:test_agh(ip))
+    backup=Path(tempfile.mkdtemp(prefix="dns-stb-",dir="/root"))
+    print("Cadangan DNS-STB:",backup)
+    state=snapshot_dns(uuid)
+    (backup/"dns-eth0.json").write_text(json.dumps(state,indent=2))
+    def verify():
+        require(active_dns()==[ip],"DNS eth0 belum sesuai.")
+        result=run("dig","google.com.","A","+time=3","+tries=1")
+        require("status: NOERROR" in result and re.search(r"(?m)^google\.com\.\s+\d+\s+IN\s+A\s+",result),
+                "Resolver sistem gagal.")
+        if "SERVER: "+ip+"#53" not in result:
+            require("SERVER: 127.0.0.53#53" in result and
+                    run("resolvectl","dns","eth0").split(":",1)[-1].split()==[ip],
+                    "Resolver sistem tidak mengarah ke DNS profil.")
+    try:
+        set_dns([ip],"yes")
+        retry(verify)
+        save_profile(stb,[ip],backup)
+    except BaseException:
+        restore_dns(state)
+        raise
+    print("DNS-STB aktif:",ip,"-> Unbound 5335 -> Quad9 DoT. DNSSEC terverifikasi.")
+END_ALL_NEW
+
 # --- AI.d/deploy.py ---
 cat > "$work/AI.d/deploy.py" <<'END_ALL_NEW'
 """Automatic installation after a single credential wizard. Never execute legacy installers."""
@@ -2925,7 +3234,11 @@ def stage(app, args, name, folder):
     if name == "drive":
         return stage_drive(app, args)
     if name == "adguard":
-        return stage_adguard(app, args, folder)
+        result = stage_adguard(app, args, folder)
+        if getattr(args, "stb", None):
+            import stb_dns
+            stb_dns.finish(app, args.stb)
+        return result
     if name == "shinobi":
         if getattr(args, "force_shinobi", False):
             return app.shinobi(True, approved=args.cameras, test=True)
@@ -3099,7 +3412,9 @@ def install(app, options):
             )
         }
         print("Profil tidak aman atau tidak terbaca, modul terkait ditunda")
-    lan_ip, subnet = lan(app, cfg.get("bind"))
+    import stb_dns
+    stb = stb_dns.prepare(app, options) if "adguard" in names else None
+    lan_ip, subnet = lan(app, stb[1] if stb else cfg.get("bind"))
     bind = options.bind or lan_ip
     args = SimpleNamespace(
         **{
@@ -3121,6 +3436,7 @@ def install(app, options):
             "schedule_error": None,
         }
     )
+    args.stb = stb
     print("IP LAN", lan_ip, "bind", bind)
     if options.dry_run:
         if "printer" in names:
