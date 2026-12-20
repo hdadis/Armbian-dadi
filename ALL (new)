@@ -1018,7 +1018,12 @@ def modules(plan, args, names, busy):
         plan.managed(
             "/usr/local/share/all-ai/alsa.conf",
             (HERE / "alsa.conf").read_bytes(),
-            prior=("353d5a8901536a5d0a0588ea229d117b5c137919fd68c9f60a9ca9639876e4be",),
+            prior=("353d5a8901536a5d0a0588ea229d117b5c137919fd68c9f60a9ca9639876e4be",
+                "e2247df88b30197efbfb24448b45d95c6f9e76a1decc9ced4e000b8cd7d826ce",),
+        )
+        plan.managed(
+            "/usr/local/share/all-ai/usb.conf",
+            (HERE / "usb.conf").read_bytes(),
         )
         plan.managed(
             "/usr/local/bin/moc432",
@@ -1027,6 +1032,7 @@ def modules(plan, args, names, busy):
             (
                 "6ef14025375a173b9c40b774742f5767193b9ec6a9c46f1abb4e18580f71d592",
                 "f884deea488713288d24d15fd9d1285262a8e2c7940343bdb33cff3a532dd040",
+                "065de60fe6fd3b0492083aee5e3b35fc25556dc4fd79f0bdd82123df169b480a",
             ),
         )
         if not os.path.lexists("/usr/local/bin/mocp"):
@@ -2999,7 +3005,7 @@ def stage(app, args, name, folder):
     if name == "moc":
         grant_audio(app, args.user)
         print(
-            "Masuk ulang ke sesi audio. Jalankan moc432. Pemutar bawaan tetap di /usr/bin/mocp."
+            "Masuk ulang setelah perubahan grup audio. Tutup server MOC lama dengan Q, lalu jalankan mocp. Output USB diprioritaskan."
         )
     if name == "printer":
         if getattr(args, "secrets", {}).get("printer"):
@@ -6709,20 +6715,69 @@ END_ALL_NEW
 cat > "$work/AI.d/moc432" <<'END_ALL_NEW'
 #!/usr/bin/env bash
 set -euo pipefail
-(( EUID != 0 )) || { echo 'Jalankan di sesi audio pengguna'; exit 1; }
-sink=$(pactl get-default-sink)
-if [[ -z "$sink" || "${sink,,}" == *432* ]]; then
-    echo "Pilih sink normal agar pitch tidak diterapkan dua kali"
-    exit 1
+umask 077
+if [[ -z ${HOME:-} ]]; then export HOME=$(getent passwd "$EUID" | cut -d: -f6); fi
+[[ ${HOME:-} == /* ]] || exit 1
+dir="$HOME/.moc"
+if [[ ! -d $dir && -d $HOME/.moc432 ]]; then dir="$HOME/.moc432"; fi
+mkdir -p "$dir"
+# A running MOC server owns its audio device. Always permit control and shutdown.
+case "${1:-}" in
+    -x|--exit|-s|--stop|-i|--info|-V|--version|-h|--help) exec /usr/bin/mocp -M "$dir" "$@" ;;
+esac
+
+card= device= mixer=Master sink=
+for id in /proc/asound/card*/id; do
+    base=${id%/id}
+    [[ -r $base/stream0 && -r $id ]] || continue
+    read -r name < "$id" || continue
+    [[ $name =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+    for pcm in "$base"/pcm*p; do
+        [[ -d $pcm && $pcm =~ /pcm([0-9]+)p$ ]] || continue
+        card=$name device=${BASH_REMATCH[1]}
+        break
+    done
+    [[ $card != Device ]] || break
+done
+
+if (( EUID != 0 )) && command -v pactl >/dev/null; then
+    sinks=$(timeout 3 pactl list short sinks 2>/dev/null || :)
+    sink=$(awk 'tolower($2) ~ /^alsa_output[.]usb-/ && $2 !~ /432/ {print $2; exit}' <<<"$sinks")
+    if [[ -z $sink && -z $card ]]; then
+        sink=$(timeout 3 pactl get-default-sink 2>/dev/null || :)
+    fi
 fi
 export ALSA_CONFIG_PATH=/usr/local/share/all-ai/alsa.conf
-export PULSE_SINK="$sink"
-umask 077
-# Share the user's normal MOC directory and playlist. Keep old ALL-AI state if present.
-dir="$HOME/.moc"
-if [[ ! -d "$dir" && -d "$HOME/.moc432" ]]; then dir="$HOME/.moc432"; fi
-mkdir -p "$dir"
-exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 -O ALSAMixer1=Master -O ALSAMixer2=Master "$@"
+unset AI_USB_ID AI_PCM
+if [[ -n $sink && $sink != *432* && $sink != auto_null ]]; then
+    export PULSE_SINK="$sink"
+elif [[ -n $card ]]; then
+    export AI_USB_ID="$card" AI_PCM="plughw:CARD=$card,DEV=$device"
+    export ALSA_CONFIG_PATH=/usr/local/share/all-ai/usb.conf
+    for control in Speaker PCM Master Headphone "Audio Output Volume Control"; do
+        if state=$(amixer -c "$card" sget "$control" 2>/dev/null); then
+            mixer=$control
+            if [[ $state == *'[off]'* ]]; then
+                amixer -q -c "$card" sset "$control" unmute || true
+            fi
+            break
+        fi
+    done
+else
+    echo "Output USB atau sesi audio tidak tersedia. Periksa aplay -l." >&2
+    exit 1
+fi
+exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 \
+    -O "ALSAMixer1=$mixer" -O "ALSAMixer2=$mixer" "$@"
+END_ALL_NEW
+
+# --- AI.d/usb.conf ---
+cat > "$work/AI.d/usb.conf" <<'END_ALL_NEW'
+</usr/local/share/all-ai/alsa.conf>
+ctl.!ai432 {
+ type hw
+ card { @func getenv vars [ AI_USB_ID ] default "Device" }
+}
 END_ALL_NEW
 
 # --- AI.d/alsa.conf ---
@@ -6730,7 +6785,7 @@ cat > "$work/AI.d/alsa.conf" <<'END_ALL_NEW'
 </usr/share/alsa/alsa.conf>
 pcm.ai_shift {
  type ladspa
- slave.pcm "plug:pulse"
+ slave.pcm { @func getenv vars [ AI_PCM ] default "plug:pulse" }
  path "/usr/lib/ladspa"
  playback_plugins {
   0 {
