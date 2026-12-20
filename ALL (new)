@@ -11825,6 +11825,10 @@ from urllib.parse import urlsplit
 
 root=Path('/var/cache/layar-tv')
 sources=['https://iptv-org.github.io/iptv/index.m3u','https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8','https://raw.githubusercontent.com/fajriyan/open-data/main/iptv-indonesia.m3u']
+# Movie public TV v1. Preserve cache files 0..2.
+sources.extend('https://iptv-org.github.io/iptv/countries/'+country+'.m3u'
+               for country in ('id','my','sg'))
+network_slots=threading.BoundedSemaphore(2)
 fav=('bbcearth','inwild','outdoorchannel','lovenature','crimeplusinvestigation','globaltrekker','discoveryasia')
 def parse(s):
     if not s.lstrip('\ufeff').startswith('#EXTM3U'):return
@@ -11878,12 +11882,21 @@ candidates={
  'cnbcindonesia.id':'https://live.cnbcindonesia.com/livecnbc/smil:cnbctv.smil/master.m3u8'}
 def build(texts):
     channels={}
-    for s in texts:
+    for feed,s in enumerate(texts):
         for key,name,cats,line in parse(s):
             if key=='cnbcindonesia.am' and 'Indonesia' in cats:key='cnbcindonesia.id'
             if key=='tvri.id@world':key='tvriworld.id'
             if key.startswith('tvri.id@') and key!='tvri.id@world':
                 cats=[g for g in cats if g!='Indonesia']
+            if feed>=3:
+                country=('id','my','sg')[feed-3]
+                if not key.partition('@')[0].endswith('.'+country):continue
+                if key in channels:
+                    def normalized(label):
+                        label=re.sub(r'(?i)\b(?:hd|sd|4k|[0-9]{3,4}p)\b|\[[^]]*\]', '',label)
+                        label=re.sub('[^a-z0-9]','',label.lower())
+                        return 'tvri' if label=='tvrinasional' else label
+                    if normalized(name)!=normalized(channels[key]['name']):continue
             c=channels.setdefault(key,dict(id=key,name=re.sub(r'\s*\(\d+p\)','',name),groups=[],urls=[]))
             for g in cats:
                 if g not in c['groups']:c['groups'].append(g)
@@ -12071,15 +12084,17 @@ def check(c,first):
     urls=c['urls'];passed=[];notes=[]
     for i in sorted(range(len(urls)),key=lambda i:i!=first):
         try:
-            if probe(urls[i]):
+            with network_slots:
+                valid=probe(urls[i])
+            if valid:
                 passed.append(i);msg='lolos'
-                if c['id'] not in national_ids:return i
+                if len(passed)>=4 or (c['id'] not in national_ids and period(c)>1800):break
             else:msg='media tidak terverifikasi'
         except Exception as e:
             msg=str(e) if re.fullmatch('HTTP [0-9]{3}',str(e)) else type(e).__name__
         notes.append(str(i+1)+' '+msg)
-    if c['id'] in national_ids:
-        with lock:diagnostics[c['id']]=(signature(c),passed,notes)
+    with lock:
+        diagnostics[c['id']]=(signature(c),passed,notes if c['id'] in national_ids else [])
     return passed[0] if passed else -1
 lock=threading.RLock()
 catalog={};records={};queue=[];normal=[];busy=set()
@@ -12099,17 +12114,23 @@ def install(items,ok,ts):
         fresh=ok;checked=ts;online=bool(ok)
         catalog={c['id']:c for c in items}
         records={k:r for k,r in records.items() if k in catalog and isinstance(r,list) and len(r)==4 and r[0]==signature(catalog[k]) and all(type(z)==int for z in r[1:]) and 0<r[1]<=time.time() and -1<=r[3]<len(catalog[k]['urls'])}
+        for k in list(diagnostics):
+            if k not in catalog or diagnostics[k][0]!=signature(catalog[k]):diagnostics.pop(k,None)
         queue.clear();normal.clear();now=int(time.time())
         for k in catalog:enqueue(k,now)
         publish()
+last_rescue=0
 def result(k,sig,i,now):
-    global previous
+    global previous,last_rescue
     with lock:
         busy.discard(k)
         if k not in catalog:return
         if signature(catalog[k])==sig:
             misses=0 if i>=0 else min(2,records.get(k,[0,0,0])[2]+1)
             records[k]=[sig,now,misses,i];previous=now
+            if misses==1 and period(catalog[k])==1800 and now-last_rescue>=600:
+                last_rescue=now
+                wake.set()
         enqueue(k,now)
 def publish():
     global snapshot
@@ -12123,7 +12144,7 @@ def publish():
         if detail and detail[0]==signature(c):
             urls=[urls[i] for i in detail[1]]+[u for i,u in enumerate(urls) if i not in detail[1]]
         elif r and r[3]>0:urls=[urls[r[3]]]+[x for i,x in enumerate(urls) if i!=r[3]]
-        rows.append(dict(c,urls=urls,health=state,tested=r[1] if r else 0))
+        rows.append(dict(c,urls=urls[:4],health=state,tested=r[1] if r else 0))
     snapshot=json.dumps(dict(items=rows,sourceCount=len(sources),countryVersion=2,ok=fresh,checked=checked,stats=stats,active=online,last=previous),ensure_ascii=False,separators=(',',':')).encode()
 def scanloop():
     global records,previous
@@ -12178,11 +12199,12 @@ def refresh():
     for i,url in enumerate(sources):
         p=root/str(i);old=read(p)
         try:
-            raw=subprocess.check_output(['curl','-fsSL','--proto','=https','--max-time','18','--max-filesize','8000000',url],timeout=21)
+            with network_slots:
+                raw=subprocess.check_output(['curl','-fsSL','--proto','=https','--max-time','18','--max-filesize','8000000',url],timeout=21)
             s=raw.decode('utf8')
             if i==2:s=indonesia_feed(s)
             count=sum(1 for x in parse(s))
-            if count<3 or count<sum(1 for x in parse(old))*.55:raise ValueError('Katalog kurang lengkap')
+            if count<(1 if i>=3 else 3) or count<sum(1 for x in parse(old))*.55:raise ValueError('Katalog kurang lengkap')
             if s!=old:
                 t=p.with_suffix('.tmp');t.write_text(s);t.replace(p)
             old=s;ok+=1
