@@ -10,7 +10,7 @@
 # Cari "def modules(" untuk konfigurasi layanan, termasuk Samba, CUPS dan Nginx.
 # Cari "def shinobi(" untuk instalasi Shinobi. Urutan eksekusi diatur deploy.py.
 # Daftar bagian
-# 01  Peluncur dan konfigurasi 17 modul
+# 01  Peluncur dan konfigurasi 18 modul
 # 02  Instalasi bertahap, RAM dan ruang eMMC
 # 03  Pemeriksaan sistem dan paket
 # 04  Akun dan kata sandi
@@ -37,7 +37,7 @@ work=$(mktemp -d /tmp/all-new.XXXXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/AI.d"
 
-# ===== 01 | Peluncur dan konfigurasi 17 modul =====
+# ===== 01 | Peluncur dan konfigurasi 18 modul =====
 
 # --- ALL-AI ---
 cat > "$work/ALL-AI" <<'END_ALL_NEW'
@@ -137,6 +137,7 @@ PACKAGES = {
     "telegram": "python3 ca-certificates hostname libnss-systemd arp-scan python3-yaml",
     "cloudflared": "cloudflared",
     "nes": "nginx",
+    "movie": "nginx curl ca-certificates python3 iproute2 util-linux coreutils",
     "downloader": "aria2 ffmpeg curl ca-certificates",
     "ariang": "nginx",
     "speedtest": "speedtest",
@@ -157,6 +158,10 @@ PORTS = {
     6800: "Aria2",
     6880: "AriaNg",
     8085: "NES",
+    8096: "Movie",
+    8200: "Movie DLNA",
+    18096: "Movie TV lokal",
+    18097: "Movie Duta lokal",
     8181: "AdGuard local filter",
     8282: "Web",
     9100: "JetDirect",
@@ -1854,6 +1859,7 @@ def verify_profile(results):
         "unbound": ("unbound",), "adguard": ("AdGuardHome", "nginx"),
         "samba": ("smbd",), "printer": ("cups", "avahi-daemon"),
         "nginx": ("nginx",), "nes": ("nginx",), "ariang": ("nginx",),
+        "movie": ("nginx", "movie-auth", "movie-search.socket", "movie-duta.timer", "layar-tv", "layar.timer", "layar.path"),
         "downloader": ("ai-aria2",), "cloudflared": (tunnel,),
         "tailscale": ("tailscaled",), "refresh": schedules.TIMERS,
         "telegram": ("ai-monitor",),
@@ -2042,6 +2048,7 @@ def main():
         if args.apply:
             plan.commit()
         return
+    need("movie" not in names or not args.apply, "Gunakan --install movie")
     if "refresh" in names:
         need(names == {"refresh"}, "Jalankan refresh terpisah")
         if args.prepare:
@@ -2455,7 +2462,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-ORDER = "base drive unbound adguard samba moc printer nginx nes downloader ariang speedtest cloudflared shinobi tailscale refresh telegram".split()
+ORDER = "base drive unbound adguard samba moc printer nginx nes movie downloader ariang speedtest cloudflared shinobi tailscale refresh telegram".split()
 GROUPS = {"nginx", "ariang", "nes"}
 ARCHIVES = {
     "adguard": (
@@ -2481,6 +2488,8 @@ def select(modules):
         names.add("unbound")
     if "telegram" in names:
         names.add("refresh")
+    if "movie" in names:
+        names.add("nginx")
     if "downloader" in names:
         names.add("ariang")
     return [n for n in ORDER if n in names]
@@ -3228,7 +3237,36 @@ def grant_lpadmin(app, name):
         app.run("usermod", "-a", "-G", "lpadmin", user)
 
 
+def movie_target(app, args):
+    """Use the installer's selected, active LAN address, including --bind."""
+    addr = app.local_address(args.bind)
+    selected, subnet = lan(app, addr)
+    app.need(selected == addr and subnet, "Movie memerlukan IP LAN aktif. Periksa --bind.")
+    net = ipaddress.IPv4Network(subnet)
+    app.need(any(net.subnet_of(ipaddress.IPv4Network(n)) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+             and ipaddress.IPv4Address(addr) in net, "Subnet Movie tidak aman")
+    return addr, str(net)
+
+
+def stage_movie(app, args, folder):
+    addr, subnet = movie_target(app, args)
+    script = Path(__file__).with_name("movie.sh").read_text()
+    script = script.replace("@MOVIE_IP@", addr).replace("@MOVIE_LAN@", subnet)
+    # Use a private temporary copy. No need to download a second installer.
+    with tempfile.TemporaryDirectory(dir=folder, prefix="movie-") as tmp:
+        path = Path(tmp) / "movie.sh"
+        path.write_text(script)
+        app.run("/bin/bash", "-n", str(path))
+        app.capture("nginx", "-t")
+        ensure(app, "nginx")
+        app.run("/bin/bash", str(path), "install")
+    print(f"Movie: http://{addr}:8096/ | TV: /tv | Duta: /duta")
+
+
 def stage(app, args, name, folder):
+    if name == "movie":
+        return stage_movie(app, args, folder)
     if name == "base":
         return
     if name == "drive":
@@ -3407,6 +3445,7 @@ def install(app, options):
                 "downloader",
                 "nginx",
                 "nes",
+                "movie",
                 "printer",
                 "adguard",
             )
@@ -3439,6 +3478,9 @@ def install(app, options):
     args.stb = stb
     print("IP LAN", lan_ip, "bind", bind)
     if options.dry_run:
+        if "movie" in names:
+            addr, net = movie_target(app, args)
+            print(f"Movie http://{addr}:8096/ | LAN {net}. MiniDLNA dipasang terpisah saat aktivasi.")
         if "printer" in names:
             print("Canon G2070: periksa model CUPS saat aktivasi. Driver tambahan cnijfilter2 di luar estimasi APT.")
         app.audit()
@@ -3721,6 +3763,8 @@ def _install_batch(app, options, args, names, results, pause):
                         if full:
                             app.save_progress(names, results)
                         continue
+                    if name == "movie" and results.get("nginx") != "selesai":
+                        raise Pending("Nginx belum siap. Ulangi --install movie.")
                     changed = stage(app, args, name, Path(temp))
                     if name in GROUPS:
                         dirty = dirty or changed
@@ -3780,6 +3824,7 @@ UNITS = {
     "adguard": ("nginx",),
     "nginx": ("nginx",),
     "nes": ("nginx",),
+    "movie": ("nginx",),
     "ariang": ("nginx",),
     "samba": ("smbd", "nmbd"),
     "printer": ("cups", "avahi-daemon", "p910nd"),
@@ -10605,6 +10650,2473 @@ case "$1" in
 esac
 exec nice -n 10 yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
     --paths home:. --paths temp:. "${args[@]}" -- "$2"
+END_ALL_NEW
+
+# --- AI.d/movie.sh | alamat LAN diisi oleh stage_movie ---
+cat > "$work/AI.d/movie.sh" <<'END_ALL_NEW'
+#!/bin/bash
+# Movie untuk STB Armbian 24, Nginx ALL-AI, LAN @MOVIE_LAN@.
+# Fresh install: bash movie.sh install (terminal interaktif untuk password pertama).
+# Tanpa folder film: login, TV dan Duta tetap dipasang. Tidak membuat folder di eMMC/HDD.
+# Atur FILM_DIR di /etc/layar.conf lalu bash movie.sh scan. DLNA mengikuti ketersediaan media.
+# bash movie.sh  |  bash movie.sh update | bash movie.sh status  |  bash movie.sh scan
+# Web dilindungi login Movie. Gunakan HTTPS untuk akses di luar LAN. DLNA tetap khusus LAN.
+# Memakai satu pengaturan FILM_DIR di /etc/layar.conf. Tidak memindahkan film.
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
+app=/opt/layar
+cfg=/etc/layar.conf
+web=/etc/nginx/conf.d/layar.conf
+unit=/etc/systemd/system/layar
+movie=/mnt/External/Media/Movie
+die(){ echo "Movie: $*" >&2; exit 1; }
+phase="pemeriksaan awal"
+trap 'rc=$?; echo "Movie gagal pada tahap $phase (baris $LINENO, kode $rc)." >&2' ERR
+[[ $EUID == 0 ]] || die 'Jalankan sebagai root'
+health(){
+ curl -fsS --max-time 6 http://127.0.0.1:18096/tv.json | python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+t=d.get("stats")
+if t: print("TV • {} lolos, {} menunggu, {} cek ulang, {} tersembunyi".format(t["up"],t["pending"],t["retry"],t["down"]),"" if d.get("active") else "• menunggu koneksi katalog")
+else: print("Katalog sedang dimuat")'
+}
+report(){
+ health || echo "Belum bisa mengambil status pemeriksaan TV."
+ echo "Duta: http://$ip:8096/duta"
+ echo "TV: http://$ip:8096/tv"
+ journalctl -u layar-tv.service -n 3 --no-pager || true
+ if curl -fsS --max-time 4 "http://127.0.0.1:8096/login" | grep -F 'Masukkan Password' >/dev/null; then
+   echo "Web: http://$ip:8096   DLNA: Layar STB"
+ else
+   echo "PERINGATAN: login port 8096 tidak dapat diakses. Periksa nginx -t dan systemctl status movie-auth." >&2
+ fi
+ systemctl is-active --quiet movie-auth.service && echo "Login Movie aktif" || echo "Login Movie belum aktif"
+ cat "$app/film.inc"
+ python3 -I -c 'import json; d=json.load(open("/run/layar/koleksi.json")); print("Katalog web:",len(d["items"]),"film.",d["message"])'
+ systemctl is-active --quiet layar-dlna.service && echo "MiniDLNA aktif. Pemindaian TV berjalan terpisah." || echo "MiniDLNA belum aktif. Cek journalctl -u layar-dlna -n 20"
+}
+ip='@MOVIE_IP@'
+ip -o -4 addr show | awk -v target="$ip" '{split($4,a,"/");if(a[1]==target)found=1} END{exit !found}' || die "IP Movie $ip tidak aktif"
+shaka_ok(){
+ [[ -f $app/shaka.js && -f $app/shaka.sha256 && ! -L $app/shaka.js && ! -L $app/shaka.sha256 ]] &&
+ [[ $(stat -c %u "$app/shaka.js") == 0 && $(stat -c %u "$app/shaka.sha256") == 0 ]] &&
+ [[ -z $(find "$app/shaka.js" "$app/shaka.sha256" -perm /022 -print) ]] &&
+ [[ $(cat "$app/shaka.sha256") =~ ^[a-f0-9]{64}$ ]] &&
+ printf '%s  %s\n' "$(cat "$app/shaka.sha256")" "$app/shaka.js" | sha256sum -c --status
+}
+stage_shaka(){
+ local out="$1" ver=5.3.2
+ if shaka_ok; then
+   cp "$app/shaka.js" "$app/shaka.sha256" "$out/"
+   return
+ fi
+ curl -fsSL --proto '=https' --max-filesize 8000000 --retry 1 --max-time 45 "https://data.jsdelivr.com/v1/package/npm/shaka-player@$ver/flat" -o "$out/shaka-meta.json"
+ curl -fsSL --proto '=https' --max-filesize 8000000 --retry 1 --max-time 45 "https://cdn.jsdelivr.net/npm/shaka-player@$ver/dist/shaka-player.compiled.js" -o "$out/shaka.js"
+ python3 -IB - "$out" <<'PY_SHAKA'
+import json,hashlib,base64,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+files=json.loads((p/'shaka-meta.json').read_text())['files']
+item=next(x for x in files if x['name']=='/dist/shaka-player.compiled.js')
+data=(p/'shaka.js').read_bytes()
+digest=hashlib.sha256(data)
+if len(data)!=item['size'] or base64.b64encode(digest.digest()).decode()!=item['hash']:
+    sys.exit('Hash Shaka tidak cocok')
+(p/'shaka.sha256').write_text(digest.hexdigest()+'\n')
+PY_SHAKA
+}
+# Default: update only the changed web player on an existing authenticated Movie.
+if [[ $# == 0 && -f $app/tv.html && -f $app/auth-nginx.inc ]] && grep -q 'include /opt/layar/auth-nginx.inc;' "$web"; then
+ set -- iptv
+fi
+case ${1:-install} in
+ iptv)
+   exec 9>/run/layar-install.lock
+   flock -n 9 || die 'Instalasi lain sedang berjalan'
+   [[ -d $app && ! -L $app && $(stat -c %u "$app") == 0 && -z $(find "$app" -maxdepth 0 -perm /022 -print) ]] || die 'Periksa /opt/layar'
+   [[ -f $app/tv.html && ! -L $app/tv.html && -f $web && ! -L $web ]] || die 'Movie belum terpasang'
+   grep -q 'include /opt/layar/auth-nginx.inc;' "$web" || die 'Perbarui keamanan Movie dahulu'
+   work=$(mktemp -d /run/movie-iptv.XXXXXXXX)
+   changed=0
+   cleanup_iptv(){
+     rc=$?
+     if ((rc && changed)); then
+       cp -p "$work/web.old" "$web"
+       nginx -t && systemctl reload nginx || true
+     fi
+     rm -rf -- "$work"
+   }
+   trap cleanup_iptv EXIT
+   python3 -IB - "$0" "$work" "$web" <<'PY_IPTV'
+import sys,re
+from pathlib import Path
+s=Path(sys.argv[1]).read_text()
+p=Path(sys.argv[2])
+web=Path(sys.argv[3]).read_text()
+marker = 'cat >"$stage/tv.html" <<' + chr(39) + 'LAYAR_END' + chr(39) + '\n'
+if s.count(marker)!=1:sys.exit('Template TV tidak ditemukan')
+(p/'tv.html').write_text(s.split(marker,1)[1].split('\nLAYAR_END\n',1)[0]+'\n')
+route='    location = /shaka.js { default_type application/javascript; try_files $uri =404; }'
+if route not in web:
+    mark='    location = /hls.js {'
+    if web.count(mark)!=1 or 'location = /shaka.js' in web:sys.exit('Konfigurasi web berbeda')
+    web=web.replace(mark,route+'\n'+mark)
+(p/'web.new').write_text(web)
+PY_IPTV
+   asset_changed=0
+   page_changed=0
+   if ! shaka_ok; then
+     stage_shaka "$work"
+     install -m 0644 "$work/shaka.js" "$app/.shaka.js.new"
+     mv -fT "$app/.shaka.js.new" "$app/shaka.js"
+     install -m 0644 "$work/shaka.sha256" "$app/shaka.sha256"
+     asset_changed=1
+   fi
+   if ! cmp -s "$work/web.new" "$web"; then
+     cp -p "$web" "$work/web.old"
+     changed=1
+     install -m 0644 "$work/web.new" "$web"
+     if ! nginx -t >"$work/nginx-check.log" 2>&1; then
+       cat "$work/nginx-check.log" >&2
+       exit 1
+     fi
+     systemctl reload nginx
+   fi
+   if ((changed || asset_changed)); then
+     code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8096/shaka.js)
+     [[ $code == 401 ]] || die 'Proteksi pemutar belum aktif'
+   fi
+   if ! cmp -s "$work/tv.html" "$app/tv.html"; then
+     install -m 0644 "$work/tv.html" "$app/.tv.html.new"
+     mv -fT "$app/.tv.html.new" "$app/tv.html"
+     page_changed=1
+   fi
+   if ((changed || asset_changed || page_changed)); then echo 'IPTV diperbarui.';fi
+   changed=0
+   flock -u 9
+   bash "$0" icon
+   exit ;;
+ icon)
+   exec 9>/run/layar-install.lock
+   flock -n 9 || die 'Instalasi lain sedang berjalan'
+   python3 -IB - "$app" "$0" <<'PY_MOVIE_ICON'
+from pathlib import Path
+import os,re,stat,sys,tempfile
+app=Path(sys.argv[1])
+st=app.lstat()
+if not stat.S_ISDIR(st.st_mode) or st.st_uid!=0 or st.st_mode&0o022:
+    sys.exit('Periksa izin /opt/layar')
+script=Path(sys.argv[2]).read_text()
+logos=re.findall(r'<div class="mark">(<svg\b[^\n]*?</svg>)Movie',script)
+if len(logos)!=3 or len(set(logos))!=1:
+    sys.exit('Ikon pada script tidak dikenali')
+old='<svg viewBox="0 0 40 40" fill="currentColor"><path d="M3 6L35 1l2 9-32 5zm2 11h32v18H5z"/><path d="M17 20l11 6-11 6zM9 5l4 6h4l-4-7zm12-2 4 6h4l-4-7z" fill="#10151f"/></svg>'
+new=logos[0]
+updates=[]
+for name in ('index.html','tv.html','duta.html'):
+    path=app/name
+    st=path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o022:
+        sys.exit('Periksa izin '+str(path))
+    data=path.read_text()
+    a='<div class="mark">'+old+'Movie'
+    b='<div class="mark">'+new+'Movie'
+    if data.count(b)==1 and a not in data:
+        continue
+    if data.count(a)!=1 or b in data:
+        sys.exit('Header tidak dikenali: '+name)
+    updates.append((path,data.replace(a,b),stat.S_IMODE(st.st_mode),st.st_gid))
+for path,data,mode,gid in updates:
+    fd,tmp=tempfile.mkstemp(prefix='.movie-icon-',dir=app)
+    try:
+        with os.fdopen(fd,'w') as f:
+            os.fchmod(f.fileno(),mode)
+            os.fchown(f.fileno(),0,gid)
+            f.write(data)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+if updates:print('Ikon Movie diperbarui.')
+PY_MOVIE_ICON
+   exit ;;
+ passwd|password)
+   [[ -f $app/auth.py && -f /etc/systemd/system/movie-auth.service ]] || die 'Pasang keamanan dahulu: bash movie.sh menu'
+   exec 9>/run/layar-install.lock
+   flock -n 9 || die 'Instalasi lain sedang berjalan'
+   python3 -IB "$app/auth.py" --password
+   systemctl restart movie-auth.service
+   echo 'Password diganti. Semua sesi lama berakhir.'
+   exit ;;
+ subtitle-cloud)
+   [[ -f $app/tv.py ]] && grep -q '^def caption(' "$app/tv.py" || die 'Jalankan update dahulu'
+   umask 077
+   read -rs -p 'API key Google Cloud Translation Basic (berpotensi berbayar): ' secret
+   echo
+   [[ $secret =~ ^[a-zA-Z0-9_-]{20,150}$ ]] || die 'Format kunci tidak sesuai'
+   token=$(python3 -I -c 'import secrets;print(secrets.token_hex(24))')
+   dir=/etc/systemd/system/layar-tv.service.d
+   mkdir -p "$dir"
+   printf '%s\n%s\n' "$secret" "$token" >/etc/movie-cc.key
+   chmod 600 /etc/movie-cc.key
+   unset secret
+   printf '[Service]\nLoadCredential=movie-cc:/etc/movie-cc.key\n' >"$dir/movie-cc.conf"
+   systemctl daemon-reload
+   systemctl restart layar-tv.service
+   echo "Buka sekali di perangkat pribadi. Rahasiakan tautan ini."
+   echo "https://mov.balai.my.id/tv#cc=$token"
+   exit ;;
+ subtitle-off)
+   rm -f /etc/systemd/system/layar-tv.service.d/movie-cc.conf /etc/movie-cc.key
+   systemctl daemon-reload
+   systemctl restart layar-tv.service
+   exit ;;
+ health) health; exit ;;
+ cek-tv) python3 -IB "$app/tv.py" --report-id; exit ;;
+ sync) systemctl restart layar-tv.service; exit ;;
+ status) report; exit ;;
+ scan) systemctl restart layar.service; report; exit ;;
+ install|update|menu) ;;
+ *) die 'Gunakan install, menu, update, iptv, icon, passwd, sync, scan atau status' ;;
+esac
+exec 9>/run/layar-install.lock
+flock -n 9 || die "Instalasi lain sedang berjalan"
+for tool in getent systemctl curl ss nginx python3 runuser timeout sha256sum; do command -v "$tool" >/dev/null || die "Belum ada $tool"; done
+id www-data >/dev/null
+nginx -V 2>&1 | grep -- --with-http_auth_request_module >/dev/null || die "Nginx perlu modul http_auth_request"
+nginx -t
+systemctl is-active --quiet nginx || die 'Nginx harus aktif'
+existing=0
+[[ -d /etc/nginx/conf.d ]] || die "Direktori conf.d Nginx tidak tersedia"
+if [[ -e $app || -L $app ]]; then
+ [[ -d $app && ! -L $app && $(stat -c %u "$app") == 0 && -z $(find "$app" -maxdepth 0 -perm /022 -print) ]] || die 'Periksa izin /opt/layar'
+ [[ -f $app/.layar-v1 || -f $app/.layar-v2 || -f $app/.layar-dlna ]] || die "Instalasi Layar tidak dikenali"
+ [[ -f $app/index.html && ! -L $app/index.html ]] && grep -q 'koleksi.json' "$app/index.html" && grep -q '/opt/layar' "$web" || die "Web lama tidak dikenali"
+ existing=1
+else
+ for port in 8096 18096 18097; do
+   taken=$(ss -H -lnt "sport = :$port")
+   [[ -z $taken ]] || die "Port $port sudah terpakai, periksa ss -lntp"
+ done
+fi
+if [[ ! -f $app/.layar-dlna ]]; then
+ [[ ! -e $unit-dlna.service && ! -e $app/bridge.py && ! -e /run/layar-dlna.conf ]] || die "Konfigurasi DLNA lain terdeteksi"
+ [[ -z $(ss -H -lnt 'sport = :8200') ]] || die "Port 8200 sudah terpakai"
+fi
+if systemctl is-active --quiet minidlna.service || systemctl is-enabled --quiet minidlna.service 2>/dev/null; then
+ die 'MiniDLNA lain aktif atau terjadwal. Layanan lama dipertahankan.'
+fi
+auth_files=("$app/auth.py" "$app/auth-nginx.inc" /etc/systemd/system/movie-auth.service)
+duta_files=("$app/search_duta.py" /etc/systemd/system/movie-search.socket /etc/systemd/system/movie-search.service "$app/duta.html" "$app/duta.py" /etc/systemd/system/movie-duta.service /etc/systemd/system/movie-duta.timer)
+files=("${auth_files[@]}" "${duta_files[@]}" "$app/index.html" "$app/tv.html" "$app/hls.js" "$app/shaka.js" "$app/shaka.sha256" "$app/tv.py" "$unit-tv.service" "$web" "$unit.service" "$unit.timer" "$unit.path" "$unit-dlna.service" "$app/scan.py" "$app/apply.py" "$app/bridge.py")
+if (( ! existing )); then
+
+ for f in "${files[@]}"; do [[ ! -e $f ]] || die "File sudah ada: $f"; done
+fi
+all=("${files[@]}" "$cfg" "$app/film.inc" "$app/.layar-dlna" /run/layar-dlna.conf)
+for f in "${all[@]}"; do [[ ! -L $f && ! -d $f ]] || die "Jalur tidak aman: $f"; done
+stage=$(mktemp -d /run/layar-install.XXXXXXXX)
+mask=0
+finish(){
+ if ((mask)); then systemctl unmask --runtime minidlna.service >/dev/null 2>&1 || true; fi
+ rm -rf -- "$stage"
+}
+trap finish EXIT
+cat >"$stage/auth.py" <<'MOVIE_AUTH_END'
+import collections
+import getpass
+import hashlib
+import hmac
+import http.cookies
+import json
+import os
+import pathlib
+import re
+import secrets
+import socketserver
+import sys
+import tempfile
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler
+
+LOGIN = '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#030b18"><title>Movie • Login</title>\n<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDAgODQwIj4KPHBhdGggZmlsbD0iIzQyYzdmYSIgZD0iTTI3IDczOFEtMzUgNDkzIDE5MyAyNzBRMjE5IDE2MyA4OCA3M1EyNTggNjUgNDM4IDIwN0M1NjkgMjM1IDc0MCAzMTYgODE1IDM3OFE4MjUgMzkxIDgxOSA0MDRRNzk2IDM3NSA3MzggMzg4UTY1NSAzNzEgNTk1IDQxMFE0NjkgNDI3IDM4NCA1MzFRMzc1IDUzNiAzNTYgNTM3UTExOCA1NDIgMjcgNzM4Ii8+CjxwYXRoIGZpbGw9IiMwNDBjMWIiIGQ9Ik0yMzkgMzYwUTE5NSA0NDIgMjEyIDUwN1ExNTIgNDQxIDIzOSAzNjBNMzEyIDMzNVEyNjAgNDA1IDI3MiA1MDJRMjA1IDQxNyAzMTIgMzM1TTM4NCAzMjJRMzI1IDQwNCAzMzEgNDk3UTI2NyA0MDUgMzg0IDMyMk01MzAgMzAwTDY2NiAzNjJMNjQxIDM2OFE1NzAgNDA0IDU2NiAzMzFaIi8+CjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNTkwIDM0M2wxOCA3cS0yIDExIDYgMTdxLTI0IDAtMjQtMjQiLz4KPHBhdGggZmlsbD0iIzk0ZjhhYyIgZD0iTTIxMyA2NzFRMjcwIDU0OSA0MDAgNTUxUTQ2NyA0NDcgNTk3IDQyM1E2NTMgMzc3IDczOCAzOTVRNzQxIDQwNSA3NzcgNDM2UTc2MSA0OTQgNjM1IDQ3NEM1MDYgNDU5IDQ2NCA2NDggNTg5IDY3MVE2MzQgNjgwIDY1NyA2NTJRNjgxIDcyNyA2MDAgNzYyTDYxMSA3MzhDNTQ4IDc3MyA0OTQgNjMxIDM1NCA2ODBRMzY5IDY1NiA0MDUgNjQ1UTM0MCA2NDcgMjgyIDY5MVEyOTYgNjM5IDM1MiA2MTRRMjY1IDYyMCAyMTMgNjcxTTc2OCA0NzRRNzg1IDQ1OCA3ODYgNDM2TDgxNyAzOThRODA5IDQ2MyA3NzkgNDg2Wk02NjIgNDkwUTY4NiA0OTQgNzA1IDQ5MFE2OTYgNTQ0IDY2MSA1ODJRNjY5IDUzNSA2NjIgNDkwTTczNCA0ODVMNzU2IDQ3OEw3NzAgNDkwUTc1OCA1MzcgNzM0IDU2NFE3NDEgNTE5IDczNCA0ODVNNTk4IDY2MFE2MjUgNjIzIDYzOCA1NzhRNjUyIDYxMyA2NDIgNjU2UTYyMiA2NjYgNTk4IDY2MCIvPgo8ZyBmaWxsPSIjMDQwYzFiIj48Y2lyY2xlIGN4PSI2ODMiIGN5PSI0MzMiIHI9IjgiLz48Y2lyY2xlIGN4PSI3MDkiIGN5PSI0MTciIHI9IjgiLz48Y2lyY2xlIGN4PSI3MTUiIGN5PSI0NDkiIHI9IjgiLz48L2c+PC9zdmc+Cg==">\n<style>\n*{box-sizing:border-box}html{color-scheme:dark}body{min-height:100vh;min-height:100dvh;margin:0;display:grid;place-items:center;color:#f5faff;background:radial-gradient(ellipse at 50% 50%,#082a3e 0%,#030c1b 45%,#020713 76%);font:16px system-ui,sans-serif;overflow-x:hidden}body:before,body:after{content:"";position:fixed;z-index:-1;width:110vw;height:50vh;border-bottom:2px solid #15dbe6;border-radius:50%;box-shadow:0 10px 50px #00dbe438;transform:rotate(-24deg);top:8%;left:-50%;pointer-events:none}body:after{transform:rotate(24deg);left:40%;top:3%}.screen{width:min(440px,calc(100% - 32px));padding:28px 0 40px;text-align:center}.logo{width:clamp(116px,22vh,208px);height:auto;display:block;margin:0 auto;filter:drop-shadow(0 0 14px #00e4e64d)}h1{font-size:clamp(40px,6vw,64px);letter-spacing:-2px;line-height:1.1;margin:0 0 26px}form{padding:28px 24px;border:1.5px solid #00dce4;border-radius:25px;background:#051728e8;box-shadow:0 0 30px #00dce42b}label{font-size:clamp(18px,4vw,23px);font-weight:700;display:block;margin:0 0 23px}.field{position:relative}input{font:inherit;width:100%;min-width:0;padding:16px 55px 16px 18px;background:#0b2235;border:1.5px solid #00dce4;border-radius:13px;color:#fff;font-size:19px}button{font:inherit;cursor:pointer}#show{position:absolute;right:6px;top:4px;bottom:4px;width:46px;border:0;background:transparent;color:#e9faff;display:grid;place-items:center}#show svg{width:24px}#enter{display:block;width:100%;margin-top:21px;padding:16px;border-radius:16px;border:1px solid #15f4e4;background:linear-gradient(#0aefdc,#00bcae);color:#031725;font-size:21px;font-weight:750}button:focus-visible,input:focus-visible{outline:3px solid #a1f9b5;outline-offset:3px}.message:empty{display:none}.message{color:#ffb9b9;margin:14px 0 0;font-size:14px}@media(max-height:530px){.screen{padding:12px 0}.logo{width:90px}h1{font-size:34px;margin-bottom:14px}form{padding:20px}}\n</style></head><body><main class="screen"><img class="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDAgODQwIj4KPHBhdGggZmlsbD0iIzQyYzdmYSIgZD0iTTI3IDczOFEtMzUgNDkzIDE5MyAyNzBRMjE5IDE2MyA4OCA3M1EyNTggNjUgNDM4IDIwN0M1NjkgMjM1IDc0MCAzMTYgODE1IDM3OFE4MjUgMzkxIDgxOSA0MDRRNzk2IDM3NSA3MzggMzg4UTY1NSAzNzEgNTk1IDQxMFE0NjkgNDI3IDM4NCA1MzFRMzc1IDUzNiAzNTYgNTM3UTExOCA1NDIgMjcgNzM4Ii8+CjxwYXRoIGZpbGw9IiMwNDBjMWIiIGQ9Ik0yMzkgMzYwUTE5NSA0NDIgMjEyIDUwN1ExNTIgNDQxIDIzOSAzNjBNMzEyIDMzNVEyNjAgNDA1IDI3MiA1MDJRMjA1IDQxNyAzMTIgMzM1TTM4NCAzMjJRMzI1IDQwNCAzMzEgNDk3UTI2NyA0MDUgMzg0IDMyMk01MzAgMzAwTDY2NiAzNjJMNjQxIDM2OFE1NzAgNDA0IDU2NiAzMzFaIi8+CjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNTkwIDM0M2wxOCA3cS0yIDExIDYgMTdxLTI0IDAtMjQtMjQiLz4KPHBhdGggZmlsbD0iIzk0ZjhhYyIgZD0iTTIxMyA2NzFRMjcwIDU0OSA0MDAgNTUxUTQ2NyA0NDcgNTk3IDQyM1E2NTMgMzc3IDczOCAzOTVRNzQxIDQwNSA3NzcgNDM2UTc2MSA0OTQgNjM1IDQ3NEM1MDYgNDU5IDQ2NCA2NDggNTg5IDY3MVE2MzQgNjgwIDY1NyA2NTJRNjgxIDcyNyA2MDAgNzYyTDYxMSA3MzhDNTQ4IDc3MyA0OTQgNjMxIDM1NCA2ODBRMzY5IDY1NiA0MDUgNjQ1UTM0MCA2NDcgMjgyIDY5MVEyOTYgNjM5IDM1MiA2MTRRMjY1IDYyMCAyMTMgNjcxTTc2OCA0NzRRNzg1IDQ1OCA3ODYgNDM2TDgxNyAzOThRODA5IDQ2MyA3NzkgNDg2Wk02NjIgNDkwUTY4NiA0OTQgNzA1IDQ5MFE2OTYgNTQ0IDY2MSA1ODJRNjY5IDUzNSA2NjIgNDkwTTczNCA0ODVMNzU2IDQ3OEw3NzAgNDkwUTc1OCA1MzcgNzM0IDU2NFE3NDEgNTE5IDczNCA0ODVNNTk4IDY2MFE2MjUgNjIzIDYzOCA1NzhRNjUyIDYxMyA2NDIgNjU2UTYyMiA2NjYgNTk4IDY2MCIvPgo8ZyBmaWxsPSIjMDQwYzFiIj48Y2lyY2xlIGN4PSI2ODMiIGN5PSI0MzMiIHI9IjgiLz48Y2lyY2xlIGN4PSI3MDkiIGN5PSI0MTciIHI9IjgiLz48Y2lyY2xlIGN4PSI3MTUiIGN5PSI0NDkiIHI9IjgiLz48L2c+PC9zdmc+Cg==" alt=""><h1>Movie</h1><form action="/login" method="post"><label for="password">Masukkan Password</label><input type="hidden" name="csrf" value="__CSRF__"><div class="field"><input id="password" name="password" type="password" maxlength="512" autocomplete="current-password" required autofocus><button id="show" type="button" aria-label="Tampilkan password" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/><path id="slash" d="M3 21 21 3"/></svg></button></div><p class="message" role="alert">__MESSAGE__</p><button id="enter" type="submit">Masuk</button></form></main><script>const p=document.getElementById(\'password\'),b=document.getElementById(\'show\');b.onclick=()=>{const visible=p.type===\'password\';p.type=visible?\'text\':\'password\';b.setAttribute(\'aria-pressed\',String(visible));b.setAttribute(\'aria-label\',visible?\'Sembunyikan password\':\'Tampilkan password\');document.getElementById(\'slash\').style.display=visible?\'none\':\'\';};</script></body></html>\n'
+
+PASSWORD = pathlib.Path('/etc/movie-password.json')
+ROUNDS = 600_000
+TTL = 12 * 3600
+COOKIE = 'movie_session'
+CSRF = 'movie_login_csrf'
+sessions = {}
+failures = collections.deque()
+attempts = collections.deque()
+
+def digest(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, ROUNDS)
+
+def set_password():
+    if os.geteuid() != 0 or not sys.stdin.isatty():
+        sys.exit('Atur password sebagai root melalui terminal interaktif.')
+    p = getpass.getpass('Password Movie (minimal 8 karakter): ')
+    if len(p) < 8 or len(p.encode()) > 512:
+        sys.exit('Gunakan 8 karakter atau lebih, maksimal 512 byte.')
+    if p != getpass.getpass('Ulangi password Movie: '):
+        sys.exit('Password tidak sama.')
+    salt = secrets.token_bytes(32)
+    record = {'salt': salt.hex(), 'hash': digest(p, salt).hex()}
+    with tempfile.NamedTemporaryFile(mode='w', dir=PASSWORD.parent, prefix='.movie-password-', delete=False) as f:
+        temp = f.name
+        os.fchmod(f.fileno(), 0o600)
+        json.dump(record, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, PASSWORD)
+    print('Password Movie disimpan dalam bentuk hash.')
+
+def load_password(path):
+    data = json.loads(path.read_text())
+    salt, expected = bytes.fromhex(data['salt']), bytes.fromhex(data['hash'])
+    if len(salt) != 32 or len(expected) != 32:
+        raise ValueError('Format password tidak valid')
+    return salt, expected
+
+def prune(now):
+    for token, expires in list(sessions.items()):
+        if expires <= now:
+            del sessions[token]
+    for q in (failures, attempts):
+        while q and q[0] <= now - 60:
+            q.popleft()
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'MovieAuth'
+    sys_version = ''
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(5)
+    def log_message(self, *args):
+        pass
+    def cookie(self, key):
+        try:
+            jar = http.cookies.SimpleCookie()
+            jar.load(self.headers.get('Cookie', ''))
+            value = jar[key].value
+            return value if re.fullmatch(r'[A-Za-z0-9_-]{43}', value) else ''
+        except (KeyError, http.cookies.CookieError, ValueError):
+            return ''
+    def session(self):
+        prune(time.monotonic())
+        token = self.cookie(COOKIE)
+        return token if token in sessions else ''
+    def secure(self):
+        return self.headers.get('X-Movie-Scheme') == 'https' or self.headers.get('X-Movie-Forwarded-Proto') == 'https'
+    def cookie_header(self, key, value, age):
+        return f'{key}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict' + ('; Secure' if self.secure() else '')
+    def reply(self, code, body=b'', headers=()):
+        self.send_response(code)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        for k,v in headers:
+            self.send_header(k,v)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+    def redirect(self, dest, headers=()):
+        self.reply(303, headers=[('Location',dest), *headers])
+    def login_page(self, code=200, message=''):
+        csrf = secrets.token_urlsafe(32)
+        body = LOGIN.replace('__CSRF__', csrf).replace('__MESSAGE__', message).encode()
+        headers = [('Set-Cookie', self.cookie_header(CSRF,csrf,600))]
+        if code == 429:
+            headers.append(('Retry-After','60'))
+        self.reply(code,body,headers)
+    def do_GET(self):
+        if self.path == '/check':
+            self.reply(204 if self.session() else 401)
+        elif self.path == '/login':
+            if self.session():
+                self.redirect('/')
+            else:
+                self.login_page()
+        else:
+            self.reply(404)
+    def do_HEAD(self):
+        self.do_GET()
+    def same_origin(self):
+        site = self.headers.get('Sec-Fetch-Site', '')
+        if site and site != 'same-origin':
+            return False
+        origin = self.headers.get('Origin', '')
+        host = self.headers.get('X-Movie-Host', '')
+        if site == 'same-origin' or (host and origin in ('http://' + host, 'https://' + host)):
+            return True
+        # HTTP LAN browsers may omit Fetch Metadata and send Origin: null.
+        # Login still requires the matching CSRF form/cookie token below.
+        # Logout requires a same-origin fetch header if Origin is unavailable.
+        if site or origin not in ('', 'null'):
+            return False
+        return self.path == '/login' or (self.path == '/logout' and self.headers.get('X-Movie-Logout') == '1')
+    def do_POST(self):
+        if self.path not in ('/login','/logout'):
+            return self.reply(404)
+        if not self.same_origin():
+            return self.reply(403)
+        if self.path == '/logout':
+            token = self.session()
+            if token:
+                sessions.pop(token,None)
+            return self.redirect('/login', [('Set-Cookie',self.cookie_header(COOKIE,'',0))] if token else [])
+        try:
+            size = int(self.headers.get('Content-Length','0'))
+            if not 0 < size <= 4096 or self.headers.get('Content-Type','').split(';')[0] != 'application/x-www-form-urlencoded':
+                raise ValueError()
+            form = urllib.parse.parse_qs(self.rfile.read(size).decode('utf-8'),max_num_fields=4,strict_parsing=True)
+            password, = form['password']
+            csrf, = form['csrf']
+            if len(password.encode()) > 512 or not re.fullmatch(r'[A-Za-z0-9_-]{43}', csrf) or not hmac.compare_digest(csrf,self.cookie(CSRF)):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            return self.login_page(403,'Sesi formulir berakhir. Silakan coba kembali.')
+        now = time.monotonic()
+        prune(now)
+        # Global limiter also covers shared reverse proxies and changing client IPs.
+        if len(failures) >= 5 or len(attempts) >= 10:
+            return self.login_page(429,'Terlalu banyak percobaan. Coba lagi dalam 1 menit.')
+        attempts.append(now)
+        if not hmac.compare_digest(digest(password, self.server.salt),self.server.expected):
+            failures.append(now)
+            return self.login_page(401,'Password salah.')
+        old = self.session()
+        if old:
+            sessions.pop(old,None)
+        if len(sessions) >= 256:
+            sessions.pop(next(iter(sessions)))
+        token = secrets.token_urlsafe(32)
+        sessions[token] = now + TTL
+        self.redirect('/', [('Set-Cookie',self.cookie_header(COOKIE,token,TTL)),('Set-Cookie',self.cookie_header(CSRF,'',0))])
+
+class AuthServer(socketserver.UnixStreamServer):
+    request_queue_size = 32
+
+def serve():
+    path = pathlib.Path(os.environ['CREDENTIALS_DIRECTORY'])/'movie-password'
+    salt, expected = load_password(path)
+    sock = '/run/movie-auth/auth.sock'
+    pathlib.Path(sock).unlink(missing_ok=True)
+    with AuthServer(sock,Handler) as server:
+        os.chmod(sock,0o600)
+        server.salt,server.expected = salt,expected
+        server.serve_forever()
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--password']:
+        set_password()
+    else:
+        serve()
+MOVIE_AUTH_END
+cat >"$stage/auth-nginx.inc" <<'MOVIE_AUTH_END'
+    # Semua lokasi mewarisi pemeriksaan sesi, kecuali login/logout dan subrequest internal.
+    satisfy all;
+    auth_request /__movie_auth;
+    add_header Cache-Control "private, no-store" always;
+    location = /__movie_auth {
+        internal;
+        auth_request off;
+        proxy_pass http://unix:/run/movie-auth/auth.sock:/check;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_read_timeout 8s;
+    }
+    location = /login {
+        auth_request off;
+        client_max_body_size 4k;
+        proxy_pass http://unix:/run/movie-auth/auth.sock:/login;
+        proxy_pass_request_headers off;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Content-Type $content_type;
+        proxy_set_header Content-Length $content_length;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header X-Movie-Host $http_host;
+        proxy_set_header X-Movie-Scheme $scheme;
+        proxy_set_header X-Movie-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_read_timeout 15s;
+    }
+    location = /logout {
+        auth_request off;
+        client_max_body_size 1k;
+        proxy_pass http://unix:/run/movie-auth/auth.sock:/logout;
+        proxy_set_header X-Movie-Logout $http_x_movie_logout;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_headers off;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header X-Movie-Host $http_host;
+        proxy_set_header X-Movie-Scheme $scheme;
+        proxy_set_header X-Movie-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_read_timeout 8s;
+    }
+    location @movie_login_redirect {
+        auth_request off;
+        absolute_redirect off;
+        return 303 /login;
+    }
+MOVIE_AUTH_END
+cat >"$stage/movie-auth.service" <<'MOVIE_AUTH_END'
+[Unit]
+Description=Movie - login password lokal
+Before=nginx.service
+After=local-fs.target
+[Service]
+User=www-data
+Group=www-data
+RuntimeDirectory=movie-auth
+RuntimeDirectoryMode=0700
+LoadCredential=movie-password:/etc/movie-password.json
+ExecStart=/usr/bin/python3 -IB /opt/layar/auth.py
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+[Install]
+WantedBy=multi-user.target
+MOVIE_AUTH_END
+auth_pwd=/etc/movie-password.json
+auth_prepare(){
+ if [[ ! -e $auth_pwd && ! -L $auth_pwd ]]; then
+   if [[ -t 0 ]]; then
+     python3 -IB "$stage/auth.py" --password
+   else
+     python3 -IB "$stage/auth.py" --password </dev/tty || die "Buka terminal SSH interaktif untuk password Movie."
+   fi
+ fi
+ [[ -f $auth_pwd && ! -L $auth_pwd && $(stat -c '%u:%a' "$auth_pwd") == 0:600 ]] || die 'Periksa izin /etc/movie-password.json (root, 600)'
+ python3 -IB - "$stage/auth.py" "$auth_pwd" <<'PY_AUTH_VALIDATE'
+import pathlib,runpy,sys
+runpy.run_path(sys.argv[1])['load_password'](pathlib.Path(sys.argv[2]))
+PY_AUTH_VALIDATE
+}
+auth_start(){
+ systemctl enable movie-auth.service
+ systemctl restart movie-auth.service
+ for i in {1..15}; do
+   if curl -fsS --unix-socket /run/movie-auth/auth.sock --max-time 2 http://localhost/login >/dev/null 2>&1; then return 0; fi
+   sleep 1
+ done
+ die 'Layanan login Movie belum siap'
+}
+auth_web_check(){
+ local path code attempt
+ # Tunggu pekerja baru setelah reload Nginx. Semua pemeriksaan akses tetap wajib.
+ for attempt in {1..15}; do
+   if curl -fsS --max-time 2 http://127.0.0.1:8096/login -o "$stage/login-check.html" 2>/dev/null &&
+      grep -q 'Masukkan Password' "$stage/login-check.html"; then break; fi
+   sleep 1
+ done
+ for path in / /tv /duta; do
+   code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8096$path")
+   [[ $code == 303 ]] || die "Login belum melindungi $path (HTTP $code)"
+ done
+ for path in /tv.json /tv-sync /duta.json /duta-search /koleksi.json /hls.js /shaka.js /film/movie-auth-test.mp4; do
+   code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8096$path")
+   [[ $code == 401 ]] || die "Login belum melindungi $path (HTTP $code)"
+ done
+ code=$(curl -sS --max-time 5 -X POST -H 'X-Layar: 1' -o /dev/null -w '%{http_code}' http://127.0.0.1:8096/tv-sync)
+ [[ $code == 401 ]] || die 'Login belum melindungi POST TV'
+ curl -fsS --max-time 5 http://127.0.0.1:8096/login -o "$stage/login-check.html"
+ grep -q 'Masukkan Password' "$stage/login-check.html"
+}
+cat >"$stage/tv.html" <<'LAYAR_END'
+<!doctype html><html lang=id><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Movie • TV</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDAgODQwIj4KPHBhdGggZmlsbD0iIzQyYzdmYSIgZD0iTTI3IDczOFEtMzUgNDkzIDE5MyAyNzBRMjE5IDE2MyA4OCA3M1EyNTggNjUgNDM4IDIwN0M1NjkgMjM1IDc0MCAzMTYgODE1IDM3OFE4MjUgMzkxIDgxOSA0MDRRNzk2IDM3NSA3MzggMzg4UTY1NSAzNzEgNTk1IDQxMFE0NjkgNDI3IDM4NCA1MzFRMzc1IDUzNiAzNTYgNTM3UTExOCA1NDIgMjcgNzM4Ii8+CjxwYXRoIGZpbGw9IiMwNDBjMWIiIGQ9Ik0yMzkgMzYwUTE5NSA0NDIgMjEyIDUwN1ExNTIgNDQxIDIzOSAzNjBNMzEyIDMzNVEyNjAgNDA1IDI3MiA1MDJRMjA1IDQxNyAzMTIgMzM1TTM4NCAzMjJRMzI1IDQwNCAzMzEgNDk3UTI2NyA0MDUgMzg0IDMyMk01MzAgMzAwTDY2NiAzNjJMNjQxIDM2OFE1NzAgNDA0IDU2NiAzMzFaIi8+CjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNTkwIDM0M2wxOCA3cS0yIDExIDYgMTdxLTI0IDAtMjQtMjQiLz4KPHBhdGggZmlsbD0iIzk0ZjhhYyIgZD0iTTIxMyA2NzFRMjcwIDU0OSA0MDAgNTUxUTQ2NyA0NDcgNTk3IDQyM1E2NTMgMzc3IDczOCAzOTVRNzQxIDQwNSA3NzcgNDM2UTc2MSA0OTQgNjM1IDQ3NEM1MDYgNDU5IDQ2NCA2NDggNTg5IDY3MVE2MzQgNjgwIDY1NyA2NTJRNjgxIDcyNyA2MDAgNzYyTDYxMSA3MzhDNTQ4IDc3MyA0OTQgNjMxIDM1NCA2ODBRMzY5IDY1NiA0MDUgNjQ1UTM0MCA2NDcgMjgyIDY5MVEyOTYgNjM5IDM1MiA2MTRRMjY1IDYyMCAyMTMgNjcxTTc2OCA0NzRRNzg1IDQ1OCA3ODYgNDM2TDgxNyAzOThRODA5IDQ2MyA3NzkgNDg2Wk02NjIgNDkwUTY4NiA0OTQgNzA1IDQ5MFE2OTYgNTQ0IDY2MSA1ODJRNjY5IDUzNSA2NjIgNDkwTTczNCA0ODVMNzU2IDQ3OEw3NzAgNDkwUTc1OCA1MzcgNzM0IDU2NFE3NDEgNTE5IDczNCA0ODVNNTk4IDY2MFE2MjUgNjIzIDYzOCA1NzhRNjUyIDYxMyA2NDIgNjU2UTYyMiA2NjYgNTk4IDY2MCIvPgo8ZyBmaWxsPSIjMDQwYzFiIj48Y2lyY2xlIGN4PSI2ODMiIGN5PSI0MzMiIHI9IjgiLz48Y2lyY2xlIGN4PSI3MDkiIGN5PSI0MTciIHI9IjgiLz48Y2lyY2xlIGN4PSI3MTUiIGN5PSI0NDkiIHI9IjgiLz48L2c+PC9zdmc+Cg==">
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#0b1019;color:#f5f6fb;font:15px system-ui;max-width:1540px;padding:2% 4%}header,footer,nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{margin-bottom:26px}strong{letter-spacing:3px;font-size:21px;color:#9aefaf;margin-right:auto}button,input,select,a{font:inherit;color:inherit;border:1px solid #303948;border-radius:12px;background:#171f2d;padding:10px 14px;cursor:pointer;text-decoration:none}button:hover,:focus-visible{outline:2px solid #9aefaf}main{display:grid;grid-template-columns:2fr 1fr;gap:26px}video{display:block;width:100%;aspect-ratio:16/9;background:#020407;border-radius:16px}h2{margin:14px 0 6px}small,p{color:#acb9ce;line-height:1.6}#state{color:#9aefaf;margin:4px 0 14px}nav>*{min-width:0;flex:1}#list{overflow:auto;max-height:65vh}#list button{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;margin:3px 0;padding:13px;gap:8px}#list small{white-space:nowrap}button.active,#go{background:#9aefaf;color:#161b25;font-weight:bold}.active small{color:#242830}details{margin-top:25px;color:#a5b3ca}details input{max-width:100%;margin:5px}summary{cursor:pointer}@media(max-width:800px){main{display:block}aside{margin-top:20px}header{margin:12px 0}body{padding:3%}}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.filters button{font-size:13px;padding:7px 10px}#health{color:#b5c4d9;font-size:13px;line-height:1.6}#list button:not(.active) .up{color:#86e2b0}#list button:not(.active) .down{color:#ffafbc}#list button{overflow-wrap:anywhere}#list small{text-align:right}#count{margin:8px 0;font-size:14px}
+</style>
+<style>
+header.movie{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;min-height:82px;height:auto;margin-block:0 12px}
+@media(max-width:400px){header.movie .mark{gap:5px;font-size:18px}header.movie .mark svg{width:25px}.movie-logout button{padding:5px!important}}.movie-logout{margin:0;display:inline-flex}.movie-logout button{font:600 11px system-ui;letter-spacing:0;padding:6px 8px;border:1px solid #303948;background:#171f2d;color:#9aefaf;border-radius:8px}.movie .mark{display:flex;align-items:center;color:#fff;font-size:23px;letter-spacing:1px;font-weight:850;gap:9px}.mark svg{width:34px;color:#9aefaf}
+.movie .tabs{display:flex;align-items:center;gap:4px;background:#131a24;border:1px solid #273040;border-radius:30px;padding:4px}.movie .tabs a{background:none;border:0;border-radius:24px;padding:10px 19px;text-decoration:none;color:#c6cfdb;font-size:15px;font-weight:650}
+.movie .tabs a[aria-current]{background:#9aefaf;color:#141820}.movie .tabs a:hover{box-shadow:inset 0 0 0 1px #9aefaf}.movie>:last-child{justify-self:end;max-width:100%;min-width:0}
+@media(max-width:760px){header.movie{grid-template-columns:1fr 1fr;gap:12px;padding-block:12px}.movie .mark{font-size:20px}.movie .tabs{grid-column:1/-1;grid-row:2;justify-self:stretch}.movie .tabs a{flex:1;text-align:center;padding:9px 6px}.movie>:last-child{font-size:13px;padding:9px;grid-row:1;grid-column:2}}
+</style>
+<header class="movie"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 840"><path fill="#42c7fa" d="M27 738Q-35 493 193 270Q219 163 88 73Q258 65 438 207C569 235 740 316 815 378Q825 391 819 404Q796 375 738 388Q655 371 595 410Q469 427 384 531Q375 536 356 537Q118 542 27 738"/><path fill="#040c1b" d="M239 360Q195 442 212 507Q152 441 239 360M312 335Q260 405 272 502Q205 417 312 335M384 322Q325 404 331 497Q267 405 384 322M530 300L666 362L641 368Q570 404 566 331Z"/><path fill="white" d="M590 343l18 7q-2 11 6 17q-24 0-24-24"/><path fill="#94f8ac" d="M213 671Q270 549 400 551Q467 447 597 423Q653 377 738 395Q741 405 777 436Q761 494 635 474C506 459 464 648 589 671Q634 680 657 652Q681 727 600 762L611 738C548 773 494 631 354 680Q369 656 405 645Q340 647 282 691Q296 639 352 614Q265 620 213 671M768 474Q785 458 786 436L817 398Q809 463 779 486ZM662 490Q686 494 705 490Q696 544 661 582Q669 535 662 490M734 485L756 478L770 490Q758 537 734 564Q741 519 734 485M598 660Q625 623 638 578Q652 613 642 656Q622 666 598 660"/><g fill="#040c1b"><circle cx="683" cy="433" r="8"/><circle cx="709" cy="417" r="8"/><circle cx="715" cy="449" r="8"/></g></svg>Movie<form class="movie-logout" action="/logout" method="post" onsubmit="event.preventDefault();fetch(this.action,{method:'POST',headers:{'X-Movie-Logout':'1'},credentials:'same-origin'}).then(r=>{if(!r.ok)throw Error();location.replace('/login')}).catch(()=>this.submit())"><button type="submit" title="Keluar dari Movie" aria-label="Keluar dari Movie">Keluar</button></form></div><div class="tabs" role="navigation" aria-label="Menu utama"><a href="/">Private</a><a href="/tv" aria-current="page">TV</a><a href="/duta">Duta</a></div><button id=sync>Perbarui TV</button></header>
+<main><section><video controls playsinline id=v></video><h2 id=title>Pilih saluran TV</h2><p id=state aria-live=polite>Siaran langsung • Pilih saluran untuk mulai.</p>
+<footer><button id=go>Putar pilihan</button><select id=quality aria-label=Kualitas><option value="-1">Otomatis</option></select><button id=stop>Berhenti</button></footer>
+<details><summary>Playlist pribadi di browser ini</summary><input type=file id=file accept=".m3u,.m3u8,.txt"><br><input id=direct placeholder="https://…/live.m3u8 atau .mpd"><button id=add>Tambah</button><button id=removePlaylist>Hapus Playlist</button><p id=note></p></details></section>
+<aside><nav><select id=cat aria-label=Kategori></select><input type=search placeholder="Cari saluran…" id=q></nav><div class="filters"><button id="normal" class="active">Utama</button><button id="up">Lolos cek</button><button id="down">Tersembunyi</button></div><div id="health" role="status">Pemeriksaan awal…</div><p id=count>Mengambil katalog…</p><div id=list></div><p id=info></p></aside></main>
+<script src="/hls.js"></script><script>
+const $=id=>document.getElementById(id),v=$('v'),cat=$('cat'),q=$('q'),list=$('list'),quality=$('quality'),key='layarPersonalChannelsV1'
+let data=[],mine=[],visible=[],cur=null,h=null,dash=null,dashReady=Promise.resolve(),seq=0,timer,failed=new Set(),repeated=false,lastSync=0
+try{mine=JSON.parse(localStorage.getItem(key)||'[]').filter(x=>/^https?:\/\//.test(x.url))}catch{}
+for(let x of ['Indonesia','Singapura','Malaysia','Pilihan','Knowledge','Wildlife','News','Sports','Kids','Movies','Entertainment','Music','Science','Travel','Outdoor','Animation','Culture','Education','Pribadi','Semua'])cat.add(new Option(x,x))
+const idNames=['TVRI Nasional','TVRI World','RCTI','MNCTV','GTV','SCTV','Indosiar','Moji','Mentari TV','ANTV','tvOne','VTV','Metro TV','Magna Channel','BN Channel','Trans7','Trans TV','CNN Indonesia','CNBC Indonesia','Kompas TV','RTV','iNews','Nusantara TV','BTV','Garuda TV','MDTV']
+const idOrder=new Map(idNames.map((n,i)=>[(i?n.toLowerCase().replaceAll(' ',''):'tvri')+'.id',i]))
+function indonesia(rows){
+ for(const x of rows){
+  const m=/[.](sg|my)(?:@(sd|hd|4k|sg|my|singapore|malaysia))?$/i.exec(x.id)
+  if(m){const country=m[1].toLowerCase()==='sg'?'Singapura':'Malaysia'
+   if(!x.groups.includes(country))x.groups.push(country)}
+ }
+ const byId=new Map(rows.map(c=>[c.id,c]))
+ for(const [id,i] of idOrder){
+  const x=byId.get(id)||{id,groups:['Indonesia'],urls:[]}
+  byId.set(id,{...x,name:idNames[i],order:i})
+ }
+ return [...byId.values()]
+}
+const all=()=>data.concat(mine.map(x=>({id:'user:'+x.url,name:x.name,urls:[x.url],groups:['Pribadi'],meta:x})))
+let waitLoad,mode='normal',revision=''
+for(let m of ['normal','up','down'])$(m).onclick=()=>{mode=m;for(let l of ['normal','up','down'])$(l).classList.toggle('active',l===m);list.scrollTop=0;draw()}
+function draw(){
+ const term=q.value.toLowerCase().trim(),globalSearch=term&&!['Indonesia','Singapura','Malaysia'].includes(cat.value)
+ visible=all().filter(x=>mode==='normal'?(x.health!=='down'||['Singapura','Malaysia'].includes(cat.value)||(cat.value==='Indonesia'&&x.order!=null)):x.health===mode).filter(x=>(globalSearch||cat.value==='Semua'||x.groups.includes(cat.value))&&x.name.toLowerCase().includes(term))
+ const rank={up:0,pending:1,retry:2,down:3}
+ visible.sort((a,b)=>(cat.value==='Indonesia'?(a.order??99)-(b.order??99):0)||(rank[a.health]||0)-(rank[b.health]||0))
+ $('count').textContent=visible.length+' saluran'+(globalSearch?' • Semua kategori':'')+' · '+visible.filter(x=>x.urls.length>1).length+' dengan cadangan'
+ list.replaceChildren();let i=0
+ function more(){let end=Math.min(i+80,visible.length)
+ for(;i<end;i++){let x=visible[i],b=document.createElement('button'),s=document.createElement('small')
+ b.textContent=x.name;b.dataset.id=x.id;b.classList.toggle('active',cur?.id===x.id);s.className=x.health||'';s.textContent=({up:'Lolos cek',pending:'Menunggu',retry:'Cek ulang',down:'Gagal'}[x.health]||'Pribadi')+' · '+x.urls.length+' sumber';if(x.tested)b.title='Pemeriksaan terakhir '+new Date(x.tested*1000).toLocaleString('id-ID');b.append(s)
+ if(!x.urls.length){
+  s.textContent='Belum tersedia'
+  b.disabled=true
+ }else{
+  if(x.health==='down')s.textContent='Gagal cek · Coba lagi'
+  b.onclick=()=>start(x)
+ }
+ list.append(b)}
+ if(i<visible.length){let b=document.createElement('button');b.textContent='Tampilkan lagi';b.onclick=()=>{b.remove();more()};list.append(b)}}
+ more()
+}
+cat.onchange=q.oninput=()=>{list.scrollTop=0;draw()}
+async function load(){
+ try{let r=await fetch('/tv.json',{cache:'no-store'}),d=await r.json()
+ if(d.items.length)data=indonesia(d.items)
+ const t=d.stats
+ if(t)$('health').textContent='Semua negara · '+(d.active?'':'Pemeriksaan dijeda • ')+t.up+' lolos · '+t.pending+' menunggu · '+t.retry+' cek ulang · '+t.down+' tersembunyi'+(d.last?' • '+new Date(d.last*1000).toLocaleTimeString('id-ID'):'')
+ let rev=[d.checked,d.last,d.items.length].join('/')
+ if(rev===revision&&data.length&&$('info').textContent.includes('saluran dalam katalog'))return
+ revision=rev
+ $('info').textContent=data.length?d.items.length+' saluran dalam katalog • '+(d.ok?d.ok+'/'+(d.sourceCount||2)+' sumber diperbarui':'cache terakhir')+(d.checked?' • '+new Date(d.checked*1000).toLocaleTimeString('id-ID'):''):'Menunggu katalog internet…'
+ let old=list.scrollTop,focus=document.activeElement?.dataset?.id,n=list.children.length
+ draw();while(list.children.length<n&&list.lastChild&&!list.lastChild.dataset.id)list.lastChild.click()
+ if(focus)Array.from(list.children).find(b=>b.dataset.id===focus)?.focus({preventScroll:true})
+ list.scrollTop=old}catch{$('info').textContent='Katalog STB belum terhubung.'}
+ if(!data.length){clearTimeout(waitLoad);waitLoad=setTimeout(load,10000)}
+}
+async function sync(){
+ if(Date.now()-lastSync>60000){lastSync=Date.now();try{await fetch('/tv-sync',{method:'POST',headers:{'X-Layar':'1'}})}catch{}}
+}
+$('sync').onclick=async()=>{await sync();$('info').textContent='Pembaruan diminta…';[4000,20000,48000,100000].forEach(t=>setTimeout(load,t))}
+const subtitles=(()=>{
+ let output,source,interval,epoch=0,auto=true,active=false,cloudWait=0
+ const models=new Map(),memo=new Map()
+ let access=''
+ if(location.protocol==='https:'){
+  try{
+   if(/^#cc=[a-f0-9]{48}$/.test(location.hash)){
+    access=location.hash.slice(4);history.replaceState(null,'',location.pathname+location.search)
+    localStorage.setItem('movieCC',access)
+   }else access=localStorage.getItem('movieCC')||''
+  }catch{}
+ }
+ function model(lang){
+  if(!window.Translator||!window.isSecureContext)return Promise.resolve(null)
+  if(!models.has(lang)){
+   const pending=Translator.create({sourceLanguage:lang,targetLanguage:'id'}).catch(()=>{models.delete(lang);return null})
+   models.set(lang,pending)
+  }
+  return models.get(lang)
+ }
+ function prepare(){
+  if(!active||!auto)return
+  const lang=language(source)
+  if(lang!=='id')model(lang)
+ }
+ function language(t){
+  const code=(t?.language||'').toLowerCase().split('-')[0]
+  if(['id','ind','in'].includes(code)||/indonesia/i.test(t?.label||''))return 'id'
+  return ({eng:'en',zho:'zh',jpn:'ja',kor:'ko',ara:'ar',msa:'ms'})[code]||(/^[a-z]{2}$/.test(code)?code:'en')
+ }
+ function clear(){
+  if(output)for(const cue of Array.from(output.cues||[]))output.removeCue(cue)
+ }
+ function stop(){
+  active=false;epoch++;clearInterval(interval);clear()
+  if(output)output.mode='disabled'
+  if(source)source.mode='disabled'
+  source=null;auto=true
+ }
+ async function translate(text,lang){
+  const key=lang+'\n'+text
+  if(memo.has(key))return memo.get(key)
+  let answer=''
+  try{const m=await model(lang);if(m)answer=await m.translate(text)}catch{}
+  if(!answer&&access&&Date.now()>cloudWait&&!cur?.id.startsWith('user:')){
+   try{
+    const r=await fetch('/tv-sync',{method:'POST',headers:{'X-Layar':'cc','X-Movie-CC':access},body:JSON.stringify({text}),signal:AbortSignal.timeout(5000)})
+    if(!r.ok)throw Error()
+    answer=(await r.json()).text
+   }catch{cloudWait=Date.now()+30000}
+  }
+  if(answer){if(memo.size>=300)memo.delete(memo.keys().next().value);memo.set(key,answer)}
+  return answer
+ }
+ const seen=new WeakMap()
+ function pump(){
+  if(!active||!auto||!output||output.mode!=='showing'||!source||v.paused)return
+  const t=v.currentTime
+  for(const c of Array.from(output.cues||[]))if(c.endTime<t-15||c.startTime>t+30)output.removeCue(c)
+  const cues=source.cues
+  if(!cues)return
+  for(let i=cues.length-1;i>=0;i--){
+   const c=cues[i]
+   if(c.endTime<=t-1&&c.startTime<t-60)break
+   if(!c.text||c.startTime>t+9||c.endTime<=t||!Number.isFinite(c.endTime))continue
+   const prev=seen.get(c)
+   if(prev&&prev.epoch===epoch&&prev.raw===c.text&&prev.copy.track===output){
+    if(prev.copy.endTime!==c.endTime)prev.copy.endTime=c.endTime;continue
+   }
+   if(prev?.copy.track===output)output.removeCue(prev.copy)
+   const copy=new VTTCue(c.startTime,c.endTime,c.text)
+   output.addCue(copy)
+   const job={copy,epoch,raw:c.text};seen.set(c,job)
+   const text=(c.getCueAsHTML?.().textContent||c.text).trim()
+   if(text&&text.length<=600)translate(text,language(source)).then(value=>{
+    if(value&&job.epoch===epoch&&copy.track===output&&seen.get(c)===job)
+     copy.text=value.replaceAll('&','&amp;').replaceAll('<','&lt;')
+   }).catch(()=>{})
+  }
+ }
+ function choose(){
+  if(!active||!auto)return
+  const tracks=Array.from(v.textTracks).filter(t=>t!==output&&['subtitles','captions'].includes(t.kind))
+  const id=tracks.find(t=>language(t)==='id')
+  if(id){
+   auto=false;epoch++;clear()
+   for(const t of tracks)t.mode=t===id?'showing':'disabled'
+   if(output)output.mode='disabled'
+   return
+  }
+  if(source&&tracks.includes(source))return
+  const track=tracks.find(t=>t.mode==='showing')||tracks.find(t=>language(t)==='en')||tracks[0]
+  if(!track)return
+  if(!window.VTTCue||(!window.Translator&&!access)){track.mode='showing';auto=false;return}
+  epoch++;clear();source=track
+  if(!output)output=v.addTextTrack('captions','Indonesia (otomatis)','id')
+  source.mode='hidden';output.mode='showing';pump()
+ }
+ v.textTracks.addEventListener('change',()=>{
+  if(!active||!output)return
+  if(!auto&&output.mode==='showing'){
+   auto=true;source=null;choose();return
+  }
+  if(!auto||!source)return
+  if(output.mode!=='showing'||Array.from(v.textTracks).some(t=>t!==output&&t.mode==='showing')){
+   auto=false;epoch++;clear();output.mode='disabled'
+  }
+ })
+ v.textTracks.addEventListener('addtrack',()=>setTimeout(choose,0))
+ v.addEventListener('seeked',()=>{epoch++;clear();pump()})
+ v.addEventListener('playing',()=>{choose();pump()})
+ document.addEventListener('click',prepare)
+ return {stop,start(){
+   active=true;choose();prepare()
+   interval=setInterval(()=>{choose();pump()},350)
+ }}
+})()
+function reset(){
+ subtitles.stop();seq++;clearTimeout(timer);v.onerror=v.onplaying=v.onwaiting=v.onpause=null
+ if(h){h.destroy();h=null}if(dash){let old=dash;dash=null;dashReady=dashReady.then(()=>old.destroy()).catch(()=>{})}v.removeAttribute('src');v.load();quality.replaceChildren(new Option('Otomatis',-1))
+}
+const say=t=>$('state').textContent=t
+function start(x){cur=x;failed.clear();repeated=false;$('title').textContent=x.name;$('go').textContent='Coba lagi'
+ for(let b of list.children)b.classList.toggle('active',b.dataset.id===x.id)
+ let best;try{best=localStorage.getItem('layarBest:'+x.id)}catch{};attempt(x.health!=='up'&&x.urls.includes(best)?best:x.urls[0])}
+let shakaLoad
+function getShaka(){
+ if(window.shaka)return Promise.resolve(window.shaka)
+ if(!shakaLoad)shakaLoad=new Promise((ok,no)=>{let el=document.createElement('script');el.src='/shaka.js';el.onload=()=>window.shaka?ok(window.shaka):no(Error('DASH tidak tersedia'));el.onerror=()=>no(Error('DASH tidak tersedia'));document.head.append(el)}).catch(e=>{shakaLoad=null;throw e})
+ return shakaLoad
+}
+function mediaType(url,meta={}){
+ if(meta.type==='dash'||meta.type==='mpd')return 'dash'
+ if(meta.type==='hls')return 'hls'
+ try{let path=new URL(url).pathname.toLowerCase()
+ if(path.endsWith('.mpd'))return 'dash'
+ if(/\.(mp4|webm|ogv|m4v)$/.test(path))return 'video'
+ if(path.endsWith('.m3u8'))return 'hls'}catch{}
+ return ''
+}
+async function detectType(url,meta){
+ const known=mediaType(url,meta);if(known)return known
+ if(!meta)return 'hls'
+ try{let r=await fetch(url,{method:'HEAD',credentials:'omit',signal:AbortSignal.timeout(4000)}),t=(r.headers.get('content-type')||'').toLowerCase();if(t.includes('dash+xml'))return 'dash';if(t.startsWith('video/'))return 'video'}catch{}
+ return 'hls'
+}
+async function attempt(url){
+ reset();subtitles.start();let token=seq,idx=cur.urls.indexOf(url)+1,tag='Sumber '+idx+' dari '+cur.urls.length
+ say(tag+' • Menyambungkan…')
+ function fail(){
+ if(token!==seq)return
+ reset();if(cur.id.startsWith('user:')&&cur.meta?.drm){say('Sumber DRM gagal. Periksa hak akses lisensi, CORS, dan dukungan browser.');return}
+ if(!cur.id.startsWith('user:'))sync()
+ let n=seq
+ if(!repeated&&!cur.urls.some(u=>u!==url&&!failed.has(u))){repeated=true;say(tag+' • Mencoba ulang…');timer=setTimeout(()=>{if(n===seq)attempt(url)},1000);return}
+ repeated=false;failed.add(url)
+ async function find(){
+ if(n!==seq)return
+ let x=all().find(x=>x.id===cur.id),next=[...new Set([...(x?.urls||[]),...cur.urls])].find(u=>!failed.has(u))
+ if(next){if(!cur.urls.includes(next))cur.urls.push(next);attempt(next);return}
+ if(cur.id.startsWith('user:')){say('Sumber pribadi gagal. Periksa URL, izin akses, CORS, atau format.');return}
+ say('Belum tersedia. Mencari sumber lain…')
+ timer=setTimeout(async()=>{await load();if(n!==seq)return
+ if(Date.now()-since>120000){failed.clear();sync();since=Date.now()}find()},10000)
+ }
+ let since=Date.now();find()
+ }
+ function arm(){clearTimeout(timer);timer=setTimeout(fail,35000)}
+ v.onerror=fail;v.onwaiting=arm;v.onpause=()=>{if(!v.error&&v.readyState>=2)clearTimeout(timer)}
+ v.onplaying=()=>{if(token!==seq)return;clearTimeout(timer);repeated=false;if(!cur.id.startsWith('user:'))try{localStorage.setItem('layarBest:'+cur.id,url)}catch{};say('Sedang diputar • '+tag)}
+ function play(){v.play().catch(e=>{if(token!==seq)return;if(e.name==='NotAllowedError'){clearTimeout(timer);say('Tekan ▶ pada video untuk melanjutkan.')}else if(e.name!=='AbortError')fail()})}
+ arm()
+ let meta=cur.meta,type=await detectType(url,meta)
+ await dashReady
+ if(token!==seq)return
+ if(meta?.drm && !['clearkey','widevine'].includes(meta.drm)){clearTimeout(timer);say('Jenis DRM ini belum didukung. Gunakan sumber dan lisensi resmi.');return}
+ if(type==='dash'||meta?.drm){
+  if(meta?.drm&&(!window.isSecureContext||!navigator.requestMediaKeySystemAccess)){clearTimeout(timer);say('DRM '+meta.drm+' memerlukan HTTPS dan browser yang mendukung EME. Buka domain Movie HTTPS.');return}
+  if(meta?.drm==='widevine'&&!meta.license){clearTimeout(timer);say('Widevine membutuhkan URL server lisensi HTTPS resmi.');return}
+  if(meta?.drm==='clearkey'&&!Object.keys(meta.keys||{}).length){clearTimeout(timer);say('Masukkan KID dan key ClearKey yang sah di playlist.');return}
+  try{
+   const api=await getShaka();if(token!==seq)return
+   api.polyfill.installAll()
+   if(!api.Player.isBrowserSupported()){clearTimeout(timer);say('Browser ini belum mendukung MPEG-DASH.');return}
+   let player=new api.Player();dash=player;await player.attach(v)
+   if(token!==seq)return
+   player.configure({streaming:{bufferingGoal:14,rebufferingGoal:3,bufferBehind:20}})
+   if(meta?.drm==='clearkey')player.configure({drm:{clearKeys:meta.keys}})
+   if(meta?.drm==='widevine')player.configure({drm:{servers:{'com.widevine.alpha':meta.license}}})
+   if(meta?.ua)player.getNetworkingEngine().registerRequestFilter((_,request)=>{request.headers['User-Agent']=meta.ua})
+   player.addEventListener('error',()=>{if(token===seq)fail()})
+   await player.load(url,undefined,type==='dash'?'application/dash+xml':type==='hls'?'application/x-mpegurl':undefined)
+   if(token!==seq)return
+   player.getVariantTracks().forEach(t=>quality.add(new Option(t.height?t.height+'p':Math.round(t.bandwidth/1000)+' kbps',t.id)))
+   play()
+  }catch{if(token===seq)fail()}
+ }else if(type==='hls'&&window.Hls&&Hls.isSupported()){
+ let opts={maxBufferLength:14,maxMaxBufferLength:26,capLevelToPlayerSize:true}
+ if(meta?.ua)opts.xhrSetup=(xhr,target)=>{try{if(xhr.readyState===0)xhr.open('GET',target,true);xhr.setRequestHeader('User-Agent',meta.ua)}catch{}}
+ h=new Hls(opts)
+ h.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal)fail()})
+ h.on(Hls.Events.MANIFEST_PARSED,()=>{if(seq!==token)return;h.levels.forEach((l,i)=>quality.add(new Option(l.height?l.height+'p':Math.round(l.bitrate/1000)+' kbps',i)));play()})
+ h.loadSource(url);h.attachMedia(v)
+ }else{v.src=url;play()}
+}
+quality.onchange=()=>{let n=Number(quality.value);if(h)h.currentLevel=n;if(dash){dash.configure({abr:{enabled:n===-1}});if(n!==-1){let t=dash.getVariantTracks().find(t=>t.id===n);if(t)dash.selectVariantTrack(t,true)}}}
+$('stop').onclick=()=>{reset();cur=null;say('Pemutaran dihentikan.');$('title').textContent='Pilih saluran TV';$('go').textContent='Putar pilihan';draw()}
+$('go').onclick=()=>{const pick=cur||visible.find(x=>x.urls.length&&x.health!=='down');if(pick)start(pick)}
+function parsePlaylist(text){
+ let rows=[],entry={}
+ for(let raw of text.split(/\r?\n/)){
+  let l=raw.trim()
+  if(l.startsWith('#EXTINF')){entry.name=l.slice(l.indexOf(',')+1);continue}
+  if(l.startsWith('#KODIPROP:')){
+   let [prop,...value]=l.slice('#KODIPROP:'.length).split('='),v=value.join('=').trim()
+   if(prop.endsWith('manifest_type'))entry.type=v.toLowerCase()
+   if(prop.endsWith('license_type'))entry.drm=/clearkey/i.test(v)?'clearkey':/widevine/i.test(v)?'widevine':v
+   if(prop.endsWith('license_key')){
+    // Standard licensed EME endpoint only; no extraction or rewriting of credentials.
+    if(/^https:\/\//i.test(v)&&!v.includes('|')){
+     try{let license=new URL(v);if(!license.username&&!license.password){entry.license=license.href;continue}}catch{}
+    }
+    let keys={}
+    if(/^[a-f0-9]{32}:[a-f0-9]{32}$/i.test(v)){let [kid,k]=v.toLowerCase().split(':');keys[kid]=k}
+    else try{
+     const hex=x=>{if(typeof x!=='string'||!/^[A-Za-z0-9_-]{22}$/.test(x))throw Error();let b=atob(x.replaceAll('-','+').replaceAll('_','/')+'==');if(b.length!==16)throw Error();return [...b].map(c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('')}
+     const jwk=JSON.parse(v)
+     for(let k of (jwk.keys||[]).slice(0,32)){if(k.kty==='oct')keys[hex(k.kid)]=hex(k.k)}
+    }catch{}
+    if(Object.keys(keys).length){entry.keys=keys;if(!entry.drm)entry.drm='clearkey'}
+   }
+   continue
+  }
+  if(l.startsWith('#EXTVLCOPT:http-referrer=')){entry.referrer=l.slice('#EXTVLCOPT:http-referrer='.length).trim().slice(0,2048);continue}
+  if(l.startsWith('#EXTVLCOPT:http-user-agent=')){let v=l.slice('#EXTVLCOPT:http-user-agent='.length).trim();if(v.length<=512&&!/[\x00-\x1f]/.test(v))entry.ua=v;continue}
+  if(/^https?:\/\//i.test(l)){
+   let u;try{u=new URL(l)}catch{entry={};continue}
+   if(!u.username&&!u.password&&rows.length<1000)rows.push({...entry,name:entry.name||'Saluran '+(mine.length+rows.length+1),url:u.href,group:'Pribadi'})
+   entry={}
+  }
+ }
+ return rows
+}
+function add(text){
+ let rows=parsePlaylist(text),n=0
+ for(let row of rows){let i=mine.findIndex(x=>x.url===row.url);if(i!==-1){mine[i]=row;n++}else if(mine.length<1000){mine.push(row);n++}}
+ try{localStorage.setItem(key,JSON.stringify(mine));$('note').textContent=n+' saluran disimpan.'+(rows.some(x=>x.ua||x.referrer)?' Header khusus mengikuti kebijakan browser dan penyedia.':'')}catch{$('note').textContent='Tidak bisa menyimpan di browser.'}
+ $('normal').click();cat.value='Pribadi';q.value='';draw()
+}
+$('file').onchange=async e=>{let f=e.target.files[0];if(f&&f.size<=2097152)add(await f.text())}
+$('add').onclick=()=>add($('direct').value)
+$('removePlaylist').onclick=()=>{
+ if(!mine.length)return
+ if(!confirm('Hapus seluruh playlist pribadi di browser ini?'))return
+ try{localStorage.removeItem(key)}catch{$('note').textContent='Tidak bisa menghapus playlist.';return}
+ mine=[];if(cur?.id.startsWith('user:'))$('stop').click()
+ $('direct').value='';$('file').value='';$('note').textContent='Playlist pribadi dihapus.';draw()
+}
+draw();load();setInterval(()=>{if(!document.hidden&&data.length)load()},60000);window.addEventListener('online',()=>{sync();setTimeout(load,8000)})
+</script></html>
+LAYAR_END
+cat >"$stage/tv.py" <<'LAYAR_END'
+import re,json,time,threading,subprocess,hashlib,os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+root=Path('/var/cache/layar-tv')
+sources=['https://iptv-org.github.io/iptv/index.m3u','https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8','https://raw.githubusercontent.com/fajriyan/open-data/main/iptv-indonesia.m3u']
+fav=('bbcearth','inwild','outdoorchannel','lovenature','crimeplusinvestigation','globaltrekker','discoveryasia')
+def parse(s):
+    if not s.lstrip('\ufeff').startswith('#EXTM3U'):return
+    meta=''
+    for line in s.splitlines():
+        line=line.strip()
+        if line.startswith('#EXTINF:'):meta=line
+        elif line.lower().startswith(('#extvlcopt:http-','#kodiprop:')):meta=''
+        elif line and not line.startswith('#') and meta:
+            m=meta;meta=''
+            if not line.startswith('https://') or len(line)>2048 or '.mpd' in line.lower():continue
+            try:
+                u=urlsplit(line)
+                if not u.hostname or u.username or u.password or u.port not in (None,443) or '.' not in u.hostname or '\\' in line:continue
+                if not re.fullmatch('[a-zA-Z0-9.-]+[a-zA-Z]',u.hostname) or u.hostname.endswith(('.local','.lan','.internal')):continue
+            except ValueError:continue
+            a=dict(re.findall('([a-z-]+)="([^"]*)"',m))
+            ident=a.get('tvg-id','').lower()
+            name=m.partition(',')[2].strip()[:110]
+            if not name or re.search(r'xxx|adult|porn|erotic|18\+',m,re.I):continue
+            base,_,ver=ident.partition('@')
+            key=base if ver in ('sd','hd','4k','') else ident
+            if not key:key='url:'+hashlib.sha256(line.encode()).hexdigest()[:20]
+            g=a.get('group-title','').split(';')
+            priority=base.split('.')[0].startswith(fav)
+            cats=[x for x in g if x in ('News','Kids','Sports','Movies','Music','Entertainment','Science','Education','Documentary','Outdoor','Travel','Animation','Culture')]
+            if priority or 'Documentary' in g:cats.insert(0,'Knowledge')
+            if ver in ('','sd','hd','4k','sg','my','singapore','malaysia'):
+                if base.endswith('.sg') or 'Singapore' in g or 'Singapura' in g:cats.insert(0,'Singapura')
+                if base.endswith('.my') or 'Malaysia' in g:cats.insert(0,'Malaysia')
+            if base.endswith('.id') or 'Indonesia' in g:cats.insert(0,'Indonesia')
+            if any(x in name.lower() for x in ('nature','wild','animal','earth')):cats.append('Wildlife')
+            if priority:cats.insert(0,'Pilihan')
+            if not cats:continue
+            yield key,name,cats,line
+national_ids={'tvri.id': 'TVRI Nasional', 'tvriworld.id': 'TVRI World', 'rcti.id': 'RCTI', 'mnctv.id': 'MNCTV', 'gtv.id': 'GTV', 'sctv.id': 'SCTV', 'indosiar.id': 'Indosiar', 'moji.id': 'Moji', 'mentaritv.id': 'Mentari TV', 'antv.id': 'ANTV', 'tvone.id': 'tvOne', 'vtv.id': 'VTV', 'metrotv.id': 'Metro TV', 'magnachannel.id': 'Magna Channel', 'bnchannel.id': 'BN Channel', 'trans7.id': 'Trans7', 'transtv.id': 'Trans TV', 'cnnindonesia.id': 'CNN Indonesia', 'cnbcindonesia.id': 'CNBC Indonesia', 'kompastv.id': 'Kompas TV', 'rtv.id': 'RTV', 'inews.id': 'iNews', 'nusantaratv.id': 'Nusantara TV', 'btv.id': 'BTV', 'garudatv.id': 'Garuda TV', 'mdtv.id': 'MDTV'}
+candidates={
+ 'bnchannel.id':'https://flv.intechmedia.net/live/ch112.m3u8',
+ 'garudatv.id':'https://hgmtv.com:19360/garudatvlivestreaming/garudatvlivestreaming.m3u8',
+ 'rcti.id':'https://proxy-hw.rctiplus.id/live/mweb/hdone/rplus1.m3u8',
+ 'mnctv.id':'https://proxy-hw.rctiplus.id/live/mweb/hdone/rplus3.m3u8',
+ 'gtv.id':'https://linier-gtv.rctiplus.id/gtv-sdi-avc1_1000000=7-mp4a_96000=1.m3u8',
+ 'sctv.id':'https://op-group1-swiftservehd-1.dens.tv/h/h217/02.m3u8',
+ 'indosiar.id':'https://op-group1-swiftservehd-1.dens.tv/h/h235/02.m3u8',
+ 'tvone.id':'https://op-group1-swiftservehd-1.dens.tv/h/h40/02.m3u8',
+ 'kompastv.id':'https://op-group1-swiftservehd-1.dens.tv/h/h234/02.m3u8',
+ 'rtv.id':'https://op-group1-swiftservehd-1.dens.tv/h/h10/02.m3u8',
+ 'magnachannel.id':'https://edge.medcom.id/live-edge/smil:magna.smil/playlist.m3u8',
+ 'transtv.id':'https://video.detik.com/transtv/smil:transtv.smil/index.m3u8',
+ 'trans7.id':'https://video.detik.com/trans7/smil:trans7.smil/index.m3u8',
+ 'cnbcindonesia.id':'https://live.cnbcindonesia.com/livecnbc/smil:cnbctv.smil/master.m3u8'}
+def build(texts):
+    channels={}
+    for s in texts:
+        for key,name,cats,line in parse(s):
+            if key=='cnbcindonesia.am' and 'Indonesia' in cats:key='cnbcindonesia.id'
+            if key=='tvri.id@world':key='tvriworld.id'
+            if key.startswith('tvri.id@') and key!='tvri.id@world':
+                cats=[g for g in cats if g!='Indonesia']
+            c=channels.setdefault(key,dict(id=key,name=re.sub(r'\s*\(\d+p\)','',name),groups=[],urls=[]))
+            for g in cats:
+                if g not in c['groups']:c['groups'].append(g)
+            if line not in c['urls'] and len(c['urls'])<12:c['urls'].append(line)
+    national=channels.setdefault('tvri.id',dict(id='tvri.id',groups=['Indonesia'],urls=[]))
+    national['name']='TVRI Nasional'
+    main='https://ott-balancer.tvri.go.id/live/eds/Nasional/hls/Nasional.m3u8'
+    national['urls']=[main]+[u for u in national['urls'] if u!=main][:11]
+    for key,url in candidates.items():
+        c=channels.setdefault(key,dict(id=key,name=national_ids[key],groups=['Indonesia'],urls=[]))
+        if url not in c['urls']:c['urls'].append(url)
+    relays(channels)
+    return sorted(channels.values(),key=lambda c:(c['id']!='tvri.id','Indonesia' not in c['groups'],'Pilihan' not in c['groups'],c['name'].lower()))
+def read(p):
+    return p.read_text() if p.is_file() else ''
+# Refresh only public catalog entries. No browser-supplied addresses are probed.
+import http.client,ipaddress,ssl,socket,heapq
+from urllib.parse import urljoin
+from concurrent.futures import ThreadPoolExecutor
+tls=ssl.create_default_context()
+def endpoint(url):
+    if len(url)>4096 or re.search(r'[\x00-\x20\\]',url):raise ValueError()
+    u=urlsplit(url)
+    host=u.hostname or ''
+    if u.scheme!='https' or (u.port not in (443,None) and u.netloc!='hgmtv.com:19360') or u.username is not None or not re.fullmatch(r'[a-z0-9.-]+[a-z]',host) or '.' not in host or host.endswith(('.internal','.lan','.local','.localhost','.home.arpa')):raise ValueError()
+    return u
+def public(addr):
+    a=ipaddress.ip_address(addr)
+    return a.version==4 and a.is_global and not a.is_multicast and not a.is_reserved
+# Only administrator-approved HLS roots. Format: tvg-id URL, one per line.
+from collections import OrderedDict
+approved={}
+children=OrderedDict()
+relaylock=threading.Lock()
+slots=threading.BoundedSemaphore(3)
+def relay_root(url):
+    u=urlsplit(url)
+    if u.scheme!='http' or not u.hostname or u.netloc!=u.hostname or not re.fullmatch(r'[a-z0-9.-]+',u.hostname) or not u.path.endswith('.m3u8'):raise ValueError()
+    return u
+def child(rooturl,ref,base):
+    url=urljoin(base,ref)
+    u=urlsplit(url);a=relay_root(rooturl)
+    if u.scheme!='http' or u.netloc!=a.netloc or u.fragment or len(url)>2048 or re.search(r'[\x00-\x20\\]',url):raise ValueError()
+    if not u.path.startswith(a.path.rsplit('/',1)[0]+'/') or '%' in u.path or '..' in u.path.split('/'):raise ValueError()
+    return url
+def localurl(rooturl,url):
+    token=hashlib.sha256((rooturl+'\n'+url).encode()).hexdigest()
+    with relaylock:
+        if rooturl not in approved:raise ValueError()
+        children[token]=(rooturl,url)
+        children.move_to_end(token)
+        if len(children)>2048:
+            for old,pair in children.items():
+                if pair[0]!=pair[1]:break
+            del children[old]
+    return '/tv.json?r='+token
+def relays(channels):
+    global approved
+    new={}
+    try:lines=Path('/etc/movie-http.allow').read_text().splitlines()
+    except OSError:lines=[]
+    for entry in lines[:128]:
+        try:
+            key,url=entry.split()
+            if not re.fullmatch(r'[a-zA-Z0-9_-]+\.id',key):continue
+            child(url,url,url)
+            new[url]=key.lower()
+        except ValueError:continue
+    with relaylock:
+        approved=new
+        for token,pair in list(children.items()):
+            if pair[0] not in approved:del children[token]
+    for url,key in new.items():
+        c=channels.setdefault(key,dict(id=key,name=key[:-3].upper(),groups=['Indonesia'],urls=[]))
+        link=localurl(url,url)
+        if link not in c['urls']:c['urls'].append(link)
+def resolve(link):
+    with relaylock:
+        rooturl,url=children[link.split('=',1)[1]]
+        if rooturl not in approved:raise ValueError()
+        return rooturl,url
+def fetch_http(rooturl,url,deadline,small=False):
+    u=urlsplit(child(rooturl,url,rooturl))
+    ip=next(x[4][0] for x in socket.getaddrinfo(u.hostname,80,socket.AF_INET,socket.SOCK_STREAM) if public(x[4][0]))
+    c=http.client.HTTPConnection(ip,80,timeout=5)
+    try:
+        c.request('GET',u.path+('?' + u.query if u.query else ''),headers={'Host':u.hostname,'Connection':'close','Accept-Encoding':'identity'})
+        r=c.getresponse()
+        if r.status!=200:raise ValueError()
+        data=bytearray()
+        while True:
+            if time.monotonic()>deadline:raise TimeoutError()
+            block=r.read1(32768)
+            if not block:break
+            data.extend(block)
+            if len(data)>8388608:raise ValueError()
+            if len(data)>=1024 and not data.startswith((b'#EXTM3U',b'\xef\xbb\xbf#EXTM3U')):
+                if not media(data):raise ValueError()
+                if small:break
+            elif len(data)>131072 and data.startswith((b'#EXTM3U',b'\xef\xbb\xbf')):raise ValueError()
+        return data
+    finally:c.close()
+def relay_data(link,deadline,small=False):
+    rooturl,url=resolve(link)
+    data=fetch_http(rooturl,url,deadline,small)
+    if media(data) and not data.startswith((b'#EXTM3U',b'\xef\xbb\xbf')):
+        return ('video/mp4' if data[4:8] in (b'moof',b'styp',b'ftyp',b'sidx',b'mdat') else 'video/mp2t'),data
+    if len(data)>131072:raise ValueError()
+    lines=data.decode('utf-8-sig').strip().splitlines()
+    if not lines or lines[0]!='#EXTM3U':raise ValueError()
+    def rewrite(ref):return localurl(rooturl,child(rooturl,ref,url))
+    out=[]
+    for line in lines:
+        line=line.strip()
+        if line.startswith(('#EXT-X-KEY:','#EXT-X-SESSION-KEY:','#EXT-X-BYTERANGE:','#EXT-X-CONTENT-STEERING:')):raise ValueError()
+        if line.startswith('#'):
+            line=re.sub(r'\bURI="([^"]+)"',lambda m:'URI="'+rewrite(m[1])+'"',line)
+            if 'URI=' in re.sub(r'URI="/tv.json\?r=[0-9a-f]{64}"','',line):raise ValueError()
+        elif line:line=rewrite(line)
+        out.append(line)
+    return 'application/vnd.apple.mpegurl',('\n'.join(out)+'\n').encode()
+
+def get(url,limit,deadline):
+    if url.startswith('/tv.json?r='):return url,relay_data(url,deadline,True)[1][:limit]
+    for _ in range(4):
+        u=endpoint(url)
+        def left():
+            t=deadline-time.monotonic()
+            if t<=0:raise TimeoutError()
+            return min(5,t)
+        raw=subprocess.check_output(['/usr/bin/getent','--','ahostsv4',u.hostname+'.'],timeout=left(),stderr=subprocess.DEVNULL)
+        addr=next(ip for ip in (line.split()[0] for line in raw.decode().splitlines()) if public(ip))
+        # Pin the vetted address; use the original hostname for TLS and Host.
+        c=http.client.HTTPSConnection(u.hostname,port=u.port or 443,context=tls,timeout=left())
+        try:
+            with socket.create_connection((addr,u.port or 443),timeout=left()) as sock:
+                c.sock=tls.wrap_socket(sock,server_hostname=u.hostname)
+            headers={'User-Agent':'LayarTV/2.0','Accept-Encoding':'identity','Connection':'close'}
+            if limit<=4096:headers['Range']='bytes=0-%d'%(limit-1)
+            c.request('GET',(u.path or '/')+('?' +u.query if u.query else ''),headers=headers)
+            with c.getresponse() as r:
+                if r.status in (301,302,303,307,308):
+                    url=urljoin(url,r.getheader('Location') or '');continue
+                if r.status not in (200,206):raise ValueError('HTTP '+str(r.status))
+                data=bytearray()
+                while len(data)<limit:
+                    left()
+                    part=r.read1(min(4096,limit-len(data)))
+                    if not part:break
+                    data.extend(part)
+                    if len(data)>=1024 and not data.lstrip(b'\xef\xbb\xbf \r\n').startswith(b'#EXTM3U'):break
+                return url,bytes(data)
+        finally:c.close()
+    raise ValueError()
+def media(b):
+    if len(b)<564:return False
+    if b[4:8] in (b'moof',b'styp',b'ftyp',b'sidx',b'mdat'):return True
+    return any(b[i]==b[i+188]==b[i+376]==71 for i in range(min(188,len(b)-376)))
+def probe(url):
+    deadline=time.monotonic()+13
+    for _ in range(3):
+        base,b=get(url,98304,deadline)
+        if media(b):return True
+        lines=b.decode('utf-8-sig').strip().splitlines()
+        if not lines or lines[0].strip()!='#EXTM3U':return False
+        choices=[];parts=[];variant=None
+        for line in lines:
+            line=line.strip()
+            if line.startswith('#EXT-X-STREAM-INF:'):
+                m=re.search(r'\bBANDWIDTH=(\d+)',line)
+                variant=int(m[1]) if m else 99999999
+            elif line.startswith('#EXT-X-KEY:') and 'METHOD=NONE' not in line:return False
+            elif line and not line.startswith('#'):
+                if variant is not None:choices.append((variant,line));variant=None
+                else:parts.append(line)
+        if choices:
+            url=urljoin(base,min(choices)[1]);continue
+        if not parts or not any(x.startswith('#EXTINF:') for x in lines):return False
+        return media(get(urljoin(base,parts[-2] if len(parts)>1 else parts[0]),4096,deadline)[1])
+    return False
+def period(c):return 1800 if {'Indonesia','Singapura','Malaysia','Knowledge'}.intersection(c['groups']) else 21600
+def signature(c):return hashlib.sha256(json.dumps(c['urls']).encode()).hexdigest()[:16]
+diagnostics={}
+def check(c,first):
+    urls=c['urls'];passed=[];notes=[]
+    for i in sorted(range(len(urls)),key=lambda i:i!=first):
+        try:
+            if probe(urls[i]):
+                passed.append(i);msg='lolos'
+                if c['id'] not in national_ids:return i
+            else:msg='media tidak terverifikasi'
+        except Exception as e:
+            msg=str(e) if re.fullmatch('HTTP [0-9]{3}',str(e)) else type(e).__name__
+        notes.append(str(i+1)+' '+msg)
+    if c['id'] in national_ids:
+        with lock:diagnostics[c['id']]=(signature(c),passed,notes)
+    return passed[0] if passed else -1
+lock=threading.RLock()
+catalog={};records={};queue=[];normal=[];busy=set()
+online=False;checked=0;fresh=0;previous=0
+def enqueue(k,now):
+    if k in busy:return
+    c=catalog[k];r=records.get(k);step=period(c)
+    if r:
+        due=r[1]+(600 if r[2]==1 else step)
+    else:due=now
+    if k in national_ids and (k not in diagnostics or diagnostics[k][0]!=signature(c)):due=0
+    tier=0 if 'Pilihan' in c['groups'] else 1 if step==1800 else 2
+    heapq.heappush(queue if tier<2 else normal,(due,tier,k))
+def install(items,ok,ts):
+    global catalog,fresh,checked,online,records
+    with lock:
+        fresh=ok;checked=ts;online=bool(ok)
+        catalog={c['id']:c for c in items}
+        records={k:r for k,r in records.items() if k in catalog and isinstance(r,list) and len(r)==4 and r[0]==signature(catalog[k]) and all(type(z)==int for z in r[1:]) and 0<r[1]<=time.time() and -1<=r[3]<len(catalog[k]['urls'])}
+        queue.clear();normal.clear();now=int(time.time())
+        for k in catalog:enqueue(k,now)
+        publish()
+def result(k,sig,i,now):
+    global previous
+    with lock:
+        busy.discard(k)
+        if k not in catalog:return
+        if signature(catalog[k])==sig:
+            misses=0 if i>=0 else min(2,records.get(k,[0,0,0])[2]+1)
+            records[k]=[sig,now,misses,i];previous=now
+        enqueue(k,now)
+def publish():
+    global snapshot
+    rows=[];stats=dict(up=0,down=0,pending=0,retry=0)
+    for k,c in catalog.items():
+        r=records.get(k)
+        state=('up','retry','down')[r[2]] if r else 'pending'
+        stats[state]+=1
+        urls=c['urls']
+        detail=diagnostics.get(k)
+        if detail and detail[0]==signature(c):
+            urls=[urls[i] for i in detail[1]]+[u for i,u in enumerate(urls) if i not in detail[1]]
+        elif r and r[3]>0:urls=[urls[r[3]]]+[x for i,x in enumerate(urls) if i!=r[3]]
+        rows.append(dict(c,urls=urls,health=state,tested=r[1] if r else 0))
+    snapshot=json.dumps(dict(items=rows,sourceCount=len(sources),countryVersion=2,ok=fresh,checked=checked,stats=stats,active=online,last=previous),ensure_ascii=False,separators=(',',':')).encode()
+def scanloop():
+    global records,previous
+    lastsave=lastpub=launched=0
+    running={}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        while True:
+            now=int(time.time())
+            for future in list(running):
+                if future.done():
+                    k,sig=running.pop(future)
+                    result(k,sig,future.result(),now)
+            with lock:
+                priority_due=queue and queue[0][0]<=now
+                normal_due=normal and normal[0][0]<=now
+                if (online or (queue and queue[0][0]==0)) and len(running)<2 and (priority_due or normal_due):
+                    lane=queue if priority_due and (queue[0][0]==0 or not normal_due or launched%3!=2) else normal
+                    launched+=1
+                    _,_,k=heapq.heappop(lane);busy.add(k)
+                    c=catalog[k]
+                    running[pool.submit(check,c,records.get(k,[0,0,0,0])[3])]=(k,signature(c))
+                if previous>lastpub and now-lastpub>=15:
+                    publish();lastpub=now
+                if previous>lastsave and now-lastsave>=900:
+                    try:
+                        tmp=root/'health.tmp';tmp.write_text(json.dumps(records,separators=(',',':')));tmp.replace(root/'health.json')
+                    except OSError:print('Cache status tidak dapat disimpan',flush=True)
+                    print('Pemeriksaan TV:',json.loads(snapshot).get('stats'),flush=True)
+                    lastsave=now
+            time.sleep(1)
+
+def indonesia_feed(text):
+    allowed={
+      'tv.transtv':('TransTV','livestream.transtv.co.id'),
+      'tv.trans7':('Trans7','video.detik.com'),
+      'tv.cnnid':('CNNIndonesia','live.cnnindonesia.com'),
+      'tv.cnbc':('CNBCIndonesia','live.cnbcindonesia.com'),
+      'tv.kompastv':('KompasTV','streaming.indihometv.com'),
+      'tv.rtv':('RTV','streaming.indihometv.com'),
+      'tv.jtv':('JTV','streaming.indihometv.com'),
+      'tv.antv':('ANTV','streaming.indihometv.com')}
+    lines=['#EXTM3U']
+    for key,name,groups,url in parse('#EXTM3U\n'+text.replace('#EXTINF:', '#EXTINF: group-title="Indonesia" ')):
+        if key not in allowed:continue
+        ident,host=allowed[key]
+        if urlsplit(url).netloc==host and urlsplit(url).path.endswith('.m3u8'):
+            lines.extend([f'#EXTINF:-1 tvg-id="{ident}.id" group-title="Indonesia",{name}',url])
+    return '\n'.join(lines)
+def refresh():
+    global snapshot
+    texts=[];ok=0
+    for i,url in enumerate(sources):
+        p=root/str(i);old=read(p)
+        try:
+            raw=subprocess.check_output(['curl','-fsSL','--proto','=https','--max-time','18','--max-filesize','8000000',url],timeout=21)
+            s=raw.decode('utf8')
+            if i==2:s=indonesia_feed(s)
+            count=sum(1 for x in parse(s))
+            if count<3 or count<sum(1 for x in parse(old))*.55:raise ValueError('Katalog kurang lengkap')
+            if s!=old:
+                t=p.with_suffix('.tmp');t.write_text(s);t.replace(p)
+            old=s;ok+=1
+        except Exception as e:print('Sumber',i+1,'gagal:',e,flush=True)
+        texts.append(old)
+    items=build(texts)
+    if items:
+        install(items,ok,int(time.time()))
+    print('TV:',len(items),'channel,',ok,'sumber segar',flush=True)
+wake=threading.Event()
+snapshot=b'{"items":[],"ok":0}'
+def worker():
+    global snapshot
+    items=build([read(root/str(i)) for i in range(len(sources))])
+    global records,previous
+    try:
+        records=json.loads(read(root/'health.json'))
+        if not isinstance(records,dict):records={}
+    except Exception:records={}
+    install(items,0,0)
+    previous=max((x[1] for x in records.values()),default=0)
+    threading.Thread(target=scanloop,daemon=True).start()
+    while True:
+        wake.clear()
+        try:refresh()
+        except Exception as e:print(e,flush=True)
+        time.sleep(90)
+        wake.wait(1710 if online else 210)
+cc_gate=threading.BoundedSemaphore(2)
+cc_times=[]
+cc_mutex=threading.Lock()
+def caption(handler):
+    import hmac
+    directory=os.environ.get('CREDENTIALS_DIRECTORY')
+    if not directory:return handler.send_error(403)
+    try:
+        key,token=(Path(directory)/'movie-cc').read_text().splitlines()
+        if not hmac.compare_digest(handler.headers.get('X-Movie-CC',''),token):raise ValueError()
+        size=int(handler.headers['Content-Length'])
+        if not 0<size<=1024:raise ValueError()
+        text=json.loads(handler.rfile.read(size))['text']
+        if not isinstance(text,str) or not 0<len(text)<=600:raise ValueError()
+    except Exception:return handler.send_error(403)
+    if not cc_gate.acquire(False):return handler.send_error(429)
+    try:
+        with cc_mutex:
+            now=time.monotonic()
+            cc_times[:]=[t for t in cc_times if now-t<60]
+            if len(cc_times)>=60:return handler.send_error(429)
+            cc_times.append(now)
+        c=http.client.HTTPSConnection('translation.googleapis.com',timeout=5,context=tls)
+        try:
+            c.request('POST','/language/translate/v2',json.dumps(dict(q=text,target='id',format='text')).encode(),{'Content-Type':'application/json','X-Goog-Api-Key':key})
+            r=c.getresponse()
+            if r.status!=200:raise ValueError()
+            answer=json.loads(r.read(16384))['data']['translations'][0]['translatedText']
+            data=json.dumps({'text':answer}).encode()
+        except Exception:return handler.send_error(502)
+        finally:c.close()
+        handler.send_response(200);handler.send_header('Content-Type','application/json')
+        handler.send_header('Cache-Control','no-store');handler.end_headers();handler.wfile.write(data)
+    finally:cc_gate.release()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if re.fullmatch(r'/tv\.json\?r=[a-f0-9]{64}',self.path):
+            if not slots.acquire(False):return self.send_error(503)
+            try:
+                try:kind,data=relay_data(self.path,time.monotonic()+15)
+                except Exception:return self.send_error(502)
+                self.connection.settimeout(12)
+                self.send_response(200)
+                self.send_header('Content-Type',kind)
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length',str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            finally:slots.release()
+            return
+        if self.path=='/check-id':
+            with lock:
+                info={k:(' | '.join(diagnostics[k][2]) if k in diagnostics and diagnostics[k][0]==signature(catalog[k]) else 'menunggu') if k in catalog else 'belum ada sumber' for k in national_ids}
+            self.send_response(200);self.end_headers();self.wfile.write(json.dumps(info).encode());return
+        if self.path!='/tv.json':return self.send_error(404)
+        self.send_response(200);self.send_header('Content-Type','application/json')
+        self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(snapshot)
+    def do_POST(self):
+        if self.path=='/tv-sync' and self.headers.get('X-Layar')=='cc':return caption(self)
+        if self.path!='/tv-sync' or self.headers.get('X-Layar')!='1':return self.send_error(403)
+        wake.set();self.send_response(202);self.end_headers()
+    def log_message(self,*args):pass
+if __name__=='__main__':
+    import sys
+    if sys.argv[1:]==['--report-id']:
+        c=http.client.HTTPConnection('127.0.0.1',18096,timeout=6)
+        c.request('GET','/check-id')
+        response=c.getresponse()
+        if response.status!=200:sys.exit('Jalankan bash /root/movie.sh update dahulu.')
+        for k,status in json.load(response).items():print(national_ids[k].ljust(18),status)
+        sys.exit(0)
+    server=ThreadingHTTPServer(('127.0.0.1',18096),Handler)
+    threading.Thread(target=worker,daemon=True).start()
+    server.serve_forever()
+LAYAR_END
+cat >"$stage/layar-tv.service" <<'LAYAR_END'
+[Unit]
+Description=Layar TV - katalog publik
+After=network.target
+[Service]
+DynamicUser=yes
+CacheDirectory=layar-tv
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+Nice=10
+MemoryMax=110M
+ExecStart=/usr/bin/python3 -IBu /opt/layar/tv.py
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+LAYAR_END
+
+phase="unduh dan verifikasi HLS"
+hash=7c47cd97d7a6e7b98d9623dd8ed9a6d45af4be4085e0c2001cd7175c2b4cfb07
+if [[ -f $app/hls.js ]] && echo "$hash  $app/hls.js" | sha256sum -c --status; then
+ cp "$app/hls.js" "$stage/"
+else
+ curl -fsSL --proto '=https' --retry 2 --max-time 45 https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.min.js -o "$stage/hls.js"
+fi
+echo "$hash  $stage/hls.js" | sha256sum -c -
+phase="unduh dan verifikasi Shaka Player"
+stage_shaka "$stage"
+phase="penyiapan aplikasi"
+cat >"$stage/index.html" <<'LAYAR_END'
+<!doctype html>
+<html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0e14"><title>Movie • Private</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDAgODQwIj4KPHBhdGggZmlsbD0iIzQyYzdmYSIgZD0iTTI3IDczOFEtMzUgNDkzIDE5MyAyNzBRMjE5IDE2MyA4OCA3M1EyNTggNjUgNDM4IDIwN0M1NjkgMjM1IDc0MCAzMTYgODE1IDM3OFE4MjUgMzkxIDgxOSA0MDRRNzk2IDM3NSA3MzggMzg4UTY1NSAzNzEgNTk1IDQxMFE0NjkgNDI3IDM4NCA1MzFRMzc1IDUzNiAzNTYgNTM3UTExOCA1NDIgMjcgNzM4Ii8+CjxwYXRoIGZpbGw9IiMwNDBjMWIiIGQ9Ik0yMzkgMzYwUTE5NSA0NDIgMjEyIDUwN1ExNTIgNDQxIDIzOSAzNjBNMzEyIDMzNVEyNjAgNDA1IDI3MiA1MDJRMjA1IDQxNyAzMTIgMzM1TTM4NCAzMjJRMzI1IDQwNCAzMzEgNDk3UTI2NyA0MDUgMzg0IDMyMk01MzAgMzAwTDY2NiAzNjJMNjQxIDM2OFE1NzAgNDA0IDU2NiAzMzFaIi8+CjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNTkwIDM0M2wxOCA3cS0yIDExIDYgMTdxLTI0IDAtMjQtMjQiLz4KPHBhdGggZmlsbD0iIzk0ZjhhYyIgZD0iTTIxMyA2NzFRMjcwIDU0OSA0MDAgNTUxUTQ2NyA0NDcgNTk3IDQyM1E2NTMgMzc3IDczOCAzOTVRNzQxIDQwNSA3NzcgNDM2UTc2MSA0OTQgNjM1IDQ3NEM1MDYgNDU5IDQ2NCA2NDggNTg5IDY3MVE2MzQgNjgwIDY1NyA2NTJRNjgxIDcyNyA2MDAgNzYyTDYxMSA3MzhDNTQ4IDc3MyA0OTQgNjMxIDM1NCA2ODBRMzY5IDY1NiA0MDUgNjQ1UTM0MCA2NDcgMjgyIDY5MVEyOTYgNjM5IDM1MiA2MTRRMjY1IDYyMCAyMTMgNjcxTTc2OCA0NzRRNzg1IDQ1OCA3ODYgNDM2TDgxNyAzOThRODA5IDQ2MyA3NzkgNDg2Wk02NjIgNDkwUTY4NiA0OTQgNzA1IDQ5MFE2OTYgNTQ0IDY2MSA1ODJRNjY5IDUzNSA2NjIgNDkwTTczNCA0ODVMNzU2IDQ3OEw3NzAgNDkwUTc1OCA1MzcgNzM0IDU2NFE3NDEgNTE5IDczNCA0ODVNNTk4IDY2MFE2MjUgNjIzIDYzOCA1NzhRNjUyIDYxMyA2NDIgNjU2UTYyMiA2NjYgNTk4IDY2MCIvPgo8ZyBmaWxsPSIjMDQwYzFiIj48Y2lyY2xlIGN4PSI2ODMiIGN5PSI0MzMiIHI9IjgiLz48Y2lyY2xlIGN4PSI3MDkiIGN5PSI0MTciIHI9IjgiLz48Y2lyY2xlIGN4PSI3MTUiIGN5PSI0NDkiIHI9IjgiLz48L2c+PC9zdmc+Cg==">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0e14;color:#f6f6f6;font:15px system-ui,sans-serif;--gold:#9aefaf;--muted:#adb6c7}main,header{max-width:1460px;margin:auto;padding:0 5%}header,.row,.brand,nav{display:flex;align-items:center;gap:14px}header,.row{justify-content:space-between}header{height:85px}.brand{font-size:23px;font-weight:900;letter-spacing:3px;gap:10px}.brand svg{width:35px;color:var(--gold)}input,button{font:inherit;color:inherit;border:0}input{background:#171c25;border:1px solid #303643;padding:11px 17px;border-radius:25px;width:min(44vw,310px)}button{cursor:pointer;background:#1c222e;border-radius:22px;padding:10px 18px}button:hover{filter:brightness(1.24)}:focus-visible{outline:3px solid var(--gold);outline-offset:3px}#hero{position:relative;isolation:isolate;overflow:hidden;border-radius:22px;min-height:310px;display:flex;align-items:end;padding:clamp(22px,4vw,60px);background:radial-gradient(ellipse at 80% 65%,#45966b,transparent 39%),linear-gradient(140deg,#141c2a,#234159 70%,#79c59c)}#sky,#art,#hero:after{position:absolute;inset:0;width:100%;height:100%;z-index:-2;object-fit:cover}#art{object-position:50% 34%}#hero:after{content:"";z-index:-1;background:linear-gradient(90deg,#080d19ef,transparent 92%),linear-gradient(transparent 30%,#060910b0)}h1{font-size:clamp(31px,4.4vw,64px);letter-spacing:-.04em;line-height:1.05;max-width:780px;margin:12px 0;overflow-wrap:anywhere}small{color:var(--gold);letter-spacing:2px;font-size:11px;font-weight:800}p,#count{color:#c7cdd8}p{margin:12px 0 22px;line-height:1.6}#play,.on{background:var(--gold);color:#15110a;font-weight:700}#play{padding:13px 24px}h2{font-size:22px;letter-spacing:-.5px;margin:28px 0 16px}nav{gap:8px;overflow:auto;padding:4px 2px 12px}nav button{white-space:nowrap;font-size:14px}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(163px,1fr));gap:26px 17px;margin-top:12px;padding-bottom:58px}.tile{background:none;border-radius:10px;text-align:left;padding:0;min-width:0;align-self:start}.cover{position:relative;overflow:hidden;aspect-ratio:2/3;border-radius:12px;display:flex;align-items:center;justify-content:center;background:linear-gradient(146deg,var(--tone),#131a2a 88%)}.cover:before{content:"";width:86%;aspect-ratio:1;position:absolute;border-radius:100%;border:1px solid #ffffff40;box-shadow:0 0 0 22px #ffffff0c,0 0 0 48px #ffffff08}.cover strong{padding:14px;text-align:center;font-size:20px;overflow-wrap:anywhere;z-index:1}.cover img{position:absolute;width:100%;height:100%;object-fit:cover;z-index:2}.cover span,.cover i{position:absolute;z-index:3;bottom:0;left:0}.cover span{font-size:11px;background:#080d19ca;padding:4px 7px;border-radius:5px;bottom:10px;left:10px}.cover i{background:var(--gold);height:4px}.tile b,.tile em{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin-top:9px}.tile em{color:var(--muted);font:13px system-ui;margin-top:4px}dialog{background:#10141c;color:white;border:none;border-radius:16px;width:min(95vw,1120px);padding:15px}dialog::backdrop{background:#000e}video{width:100%;max-height:72vh;display:block;background:black;margin-top:12px}#now{overflow-wrap:anywhere}#hint{margin:10px;color:var(--muted);font-size:14px}#empty{line-height:1.7;overflow-wrap:anywhere}footer{padding:18px 0 36px;font-size:13px;color:var(--muted)}[hidden]{display:none!important}@media(max-width:600px){header{height:68px}.brand{font-size:16px}.brand svg{width:24px}#hero{min-height:270px}#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:19px 12px}input{font-size:14px;padding:10px}.cover strong{font-size:17px}h2{font-size:19px}}
+</style>
+<style>
+header.movie{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;min-height:82px;height:auto;margin-block:0 12px}
+@media(max-width:400px){header.movie .mark{gap:5px;font-size:18px}header.movie .mark svg{width:25px}.movie-logout button{padding:5px!important}}.movie-logout{margin:0;display:inline-flex}.movie-logout button{font:600 11px system-ui;letter-spacing:0;padding:6px 8px;border:1px solid #303948;background:#171f2d;color:#9aefaf;border-radius:8px}.movie .mark{display:flex;align-items:center;color:#fff;font-size:23px;letter-spacing:1px;font-weight:850;gap:9px}.mark svg{width:34px;color:#9aefaf}
+.movie .tabs{display:flex;align-items:center;gap:4px;background:#131a24;border:1px solid #273040;border-radius:30px;padding:4px}.movie .tabs a{background:none;border:0;border-radius:24px;padding:10px 19px;text-decoration:none;color:#c6cfdb;font-size:15px;font-weight:650}
+.movie .tabs a[aria-current]{background:#9aefaf;color:#141820}.movie .tabs a:hover{box-shadow:inset 0 0 0 1px #9aefaf}.movie>:last-child{justify-self:end;max-width:100%;min-width:0}
+@media(max-width:760px){header.movie{grid-template-columns:1fr 1fr;gap:12px;padding-block:12px}.movie .mark{font-size:20px}.movie .tabs{grid-column:1/-1;grid-row:2;justify-self:stretch}.movie .tabs a{flex:1;text-align:center;padding:9px 6px}.movie>:last-child{font-size:13px;padding:9px;grid-row:1;grid-column:2}}
+</style>
+<header class="movie"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 840"><path fill="#42c7fa" d="M27 738Q-35 493 193 270Q219 163 88 73Q258 65 438 207C569 235 740 316 815 378Q825 391 819 404Q796 375 738 388Q655 371 595 410Q469 427 384 531Q375 536 356 537Q118 542 27 738"/><path fill="#040c1b" d="M239 360Q195 442 212 507Q152 441 239 360M312 335Q260 405 272 502Q205 417 312 335M384 322Q325 404 331 497Q267 405 384 322M530 300L666 362L641 368Q570 404 566 331Z"/><path fill="white" d="M590 343l18 7q-2 11 6 17q-24 0-24-24"/><path fill="#94f8ac" d="M213 671Q270 549 400 551Q467 447 597 423Q653 377 738 395Q741 405 777 436Q761 494 635 474C506 459 464 648 589 671Q634 680 657 652Q681 727 600 762L611 738C548 773 494 631 354 680Q369 656 405 645Q340 647 282 691Q296 639 352 614Q265 620 213 671M768 474Q785 458 786 436L817 398Q809 463 779 486ZM662 490Q686 494 705 490Q696 544 661 582Q669 535 662 490M734 485L756 478L770 490Q758 537 734 564Q741 519 734 485M598 660Q625 623 638 578Q652 613 642 656Q622 666 598 660"/><g fill="#040c1b"><circle cx="683" cy="433" r="8"/><circle cx="709" cy="417" r="8"/><circle cx="715" cy="449" r="8"/></g></svg>Movie<form class="movie-logout" action="/logout" method="post" onsubmit="event.preventDefault();fetch(this.action,{method:'POST',headers:{'X-Movie-Logout':'1'},credentials:'same-origin'}).then(r=>{if(!r.ok)throw Error();location.replace('/login')}).catch(()=>this.submit())"><button type="submit" title="Keluar dari Movie" aria-label="Keluar dari Movie">Keluar</button></form></div><div class="tabs" role="navigation" aria-label="Menu utama"><a href="/" aria-current="page">Private</a><a href="/tv">TV</a><a href="/duta">Duta</a></div><input type="search" id="q" placeholder="Cari judul film…" aria-label="Cari judul film"></header>
+<main>
+<section id="hero"><svg id="sky" viewBox="0 0 1100 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle cx="830" cy="145" r="80" fill="#c1f9cb"/><path fill="#316355" d="M0 310L470 260 620 156 680 208 760 180 810 217 968 110 1100 199V360H0"/><path fill="#244341" d="M0 280L440 240 556 219 654 268 690 248 825 284 1005 189 1100 207V360H0"/><path fill="#181f2d" d="M0 340L670 298 800 311 1100 231V360H0"/></svg><img id="art" hidden alt=""><div><small id="tag">BIOSKOP RUMAH</small><h1 id="title">Movie</h1><p id="desc">Memuat koleksi…</p><button id="play" hidden>▶ &nbsp; Putar</button></div></section>
+<div class="row"><h2>Koleksi film</h2><span id="count" aria-live="polite"></span></div>
+<nav aria-label="Kategori"></nav><div id="grid"></div><p id="empty"></p><footer><button id="reload">↻ Muat ulang</button> &nbsp; <span id="status"></span></footer>
+</main>
+<dialog><div class="row"><b id="now"></b><button id="close">Tutup ×</button></div><video controls playsinline preload="metadata"></video><p id="hint"></p></dialog>
+<script>
+const $=s=>document.querySelector(s),el=(t,v)=>{const a=document.createElement(t);if(v!=null)a.textContent=v;return a};
+const player=$('video'),modal=$('dialog'),store=new Map(),preview=new Map();
+let films=[],category='',current=null,featured=null,notice='',queue=[],busy=false;
+function progress(f){try{return JSON.parse(localStorage.getItem(f.key))||{}}catch{return store.get(f.key)||{}}}
+function save(done=false){if(!current||!Number.isFinite(player.duration)||!player.duration)return;let p={t:done?0:player.currentTime,d:player.duration,date:Date.now()};store.set(current.key,p);try{localStorage.setItem(current.key,JSON.stringify(p))}catch{}}
+let last=0;player.ontimeupdate=()=>{if(Date.now()-last>4000){save();last=Date.now()}};player.onpause=()=>save(player.ended);player.onended=()=>save(true);window.addEventListener('pagehide',()=>save(player.ended));
+function start(f){
+ current=f;$('#now').textContent=f.name;$('#hint').textContent='Putar langsung • Kecepatan dan format bergantung pada perangkat Anda.';
+ player.onloadedmetadata=()=>{let t=progress(f).t;if(t>5&&t<player.duration-5)player.currentTime=t};
+ player.onerror=()=>{if(current)$('#hint').textContent='Video gagal diputar. Periksa koneksi dan format. Coba MP4 dengan H.264 dan AAC.'};
+ player.src=f.url;modal.showModal();player.play().catch(()=>{});
+}
+$('#close').onclick=()=>modal.close();modal.onclose=()=>{save(player.ended);current=null;player.pause();player.removeAttribute('src');player.load();render();pump()};
+function showArt(url){let a=$('#art');a.hidden=true;if(url){a.onload=()=>a.hidden=false;a.onerror=()=>a.hidden=true;a.src=url}else a.removeAttribute('src')}
+async function pump(){
+ if(busy||current||document.hidden)return;
+ let item=queue.shift();if(!item)return;
+ let [f,img]=item;if(!img.isConnected||preview.has(f.key)){pump();return}
+ busy=true;let v=el('video');v.muted=true;v.preload='metadata';v.playsInline=true;
+ try{await new Promise((ok,no)=>{let tm=setTimeout(no,7000);v.onerror=no;v.onloadedmetadata=()=>{v.currentTime=Math.min(12,v.duration*.15)||.1};v.onseeked=()=>{clearTimeout(tm);ok()};v.src=f.url});
+ let c=el('canvas');c.width=320;c.height=480;let x=c.getContext('2d'),r=Math.max(320/v.videoWidth,480/v.videoHeight);x.drawImage(v,(320-v.videoWidth*r)/2,(480-v.videoHeight*r)/2,v.videoWidth*r,v.videoHeight*r);let u=c.toDataURL('image/jpeg',.76);if(preview.size<60)preview.set(f.key,u);img.src=u;if(featured===f)showArt(u)
+ }catch{preview.set(f.key,'')}finally{v.removeAttribute('src');v.load();busy=false;pump()}
+}
+const observer=new IntersectionObserver(es=>{for(let e of es)if(e.isIntersecting){observer.unobserve(e.target);queue.push([e.target.f,e.target.querySelector('img')]);pump()}});
+function render(){
+ observer.disconnect();queue=[];const q=$('#q').value.trim().toLowerCase(),all=films.filter(f=>f.name.toLowerCase().includes(q));
+ let list=all.filter(f=>!category||f.cat===category);let resume=list.filter(f=>progress(f).t>5).sort((a,b)=>progress(b).date-progress(a).date)[0];featured=resume||list[0];
+ $('#count').textContent=list.length+' film';$('#empty').textContent=list.length?'':films.length?'Tidak ada judul yang cocok.':notice;
+ $('#title').textContent=featured?.name||'Bioskop di rumah';$('#desc').textContent=featured?[featured.cat,featured.ext,featured.size].join('  •  '):'Film Anda, langsung dari jaringan rumah.';
+ $('#tag').textContent=resume?'LANJUTKAN MENONTON':'PILIHAN KOLEKSI';showArt(featured?.poster||preview.get(featured?.key));$('#play').hidden=!featured;$('#play').textContent=resume?'▶  Lanjutkan':'▶  Putar film';$('#play').onclick=()=>start(featured);
+ $('nav').replaceChildren();for(let cat of ['',...new Set(films.map(f=>f.cat))]){let b=el('button',cat||'Semua');b.classList.toggle('on',cat===category);b.onclick=()=>{category=cat;render()};$('nav').append(b)}
+ $('#grid').replaceChildren();for(let f of list){
+ let b=el('button'),c=el('div'),img=el('img'),p=progress(f);b.className='tile';c.className='cover';c.style.setProperty('--tone','hsl('+f.hue+' 43% 38%)');img.alt='';img.hidden=true;img.onload=()=>img.hidden=false;img.onerror=()=>img.hidden=true;img.loading='lazy';img.f=f;
+ if(f.poster||preview.get(f.key))img.src=f.poster||preview.get(f.key);else if(!preview.has(f.key)&&preview.size<60){c.f=f;observer.observe(c)};
+ c.append(el('strong',f.name),img,el('span',f.ext));if(p.t){let bar=el('i');bar.style.width=100*p.t/p.d+'%';c.append(bar)}
+ b.append(c,el('b',f.name),el('em',f.cat+' · '+f.size));b.onclick=()=>start(f);$('#grid').append(b);
+ }}
+async function load(){try{let r=await fetch('/koleksi.json',{cache:'no-store'});if(!r.ok)throw Error();let data=await r.json();films=data.items;notice=data.message;$('#status').textContent=data.time;category=''}catch{films=[];notice='Katalog belum siap. Coba muat ulang sebentar lagi.'}render()}
+$('#q').oninput=render;$('#reload').onclick=load;load();
+</script></html>
+LAYAR_END
+cat >"$stage/scan.py" <<'LAYAR_END'
+from pathlib import Path
+from urllib.parse import quote
+import hashlib,os,datetime,json,subprocess,tempfile,stat
+def source():
+    import re
+    value=Path('/opt/layar/film.inc').read_text(encoding='utf-8')
+    return Path(re.fullmatch('alias "(.+)/";',value.strip()).group(1))
+out=Path('/run/layar')
+exts={'.mp4','.webm','.m4v','.mkv','.ogv','.mov'}
+def valid(p):
+    try:return stat.S_ISREG(p.lstat().st_mode) and os.access(p,os.R_OK)
+    except OSError:return False
+def url(p):return '/film/'+quote(p.relative_to(folder).as_posix())
+def scan():
+    if not folder.is_dir() or folder.resolve()!=folder:
+        return [],'Folder film belum tersedia. Periksa mount dan /etc/layar.conf.'
+    if not os.access(folder,os.R_OK|os.X_OK):return [],'Folder Film belum ada atau belum dapat dibaca oleh www-data.'
+    items=[]
+    for root,dirs,files in os.walk(folder):
+        d=Path(root)
+        dirs[:]=[n for n in dirs if not n.startswith('.') and not (d/n).is_symlink() and not (d/n).is_mount() and len(d.relative_to(folder).parts)<8]
+        for n in files:
+            p=d/n
+            try:
+                if n.startswith('.') or p.suffix.lower() not in exts or not valid(p) or (d/(n+'.aria2')).exists() or (d/(n+'.part')).exists():continue
+                info=p.stat()
+                if not info.st_size:continue
+                path=p.relative_to(folder)
+                side=next((url(p.with_suffix(e)) for e in ('.jpg','.jpeg','.webp','.png') if valid(p.with_suffix(e))),None)
+                k=hashlib.sha256((str(p)+str(info.st_size)).encode()).hexdigest()[:20]
+                items.append(dict(name=p.stem.replace('_',' '),ext=p.suffix[1:].upper(),size=f'{info.st_size/2**30:.1f} GB' if info.st_size>=2**30 else f'{info.st_size/2**20:.1f} MB',url=url(p),cat=path.parts[0] if len(path.parts)>1 else 'Umum',poster=side,key='layar-'+k,hue=int(k[:4],16)%360,mtime=info.st_mtime))
+                if len(items)>=3000:return items,''
+            except (OSError,UnicodeError):continue
+    return sorted(items,key=lambda i:-i['mtime']),('' if items else 'Belum ada film. Tambahkan video ke folder film atau subfolder kategori.')
+if __name__=='__main__':
+    folder=source()
+    items,msg=scan()
+    with tempfile.NamedTemporaryFile('w',dir=out,delete=False) as f:
+        json.dump(dict(items=items,message=msg,time=datetime.datetime.now().strftime('Katalog • %d/%m %H:%M')),f)
+    os.chmod(f.name,0o640)
+    os.replace(f.name,out/'koleksi.json')
+LAYAR_END
+cat >"$stage/layar.conf" <<'LAYAR_END'
+server {
+    listen 127.0.0.1:8096;
+    listen @MOVIE_IP@:8096;
+    server_name _;
+    allow 127.0.0.1;
+    allow @MOVIE_LAN@;
+    deny all;
+    root /opt/layar;
+    include /opt/layar/auth-nginx.inc;
+    disable_symlinks on;
+    autoindex off;
+    access_log off;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy same-origin always;
+    location = / { error_page 401 = @movie_login_redirect; if ($arg_tv = 1) { return 302 /tv; } try_files /index.html =404; }
+    location = /duta-search { proxy_pass http://127.0.0.1:18097; proxy_read_timeout 55s; proxy_pass_request_headers off; proxy_pass_request_body off; proxy_set_header Content-Length ""; }
+    location = /duta { error_page 401 = @movie_login_redirect; default_type text/html; alias /opt/layar/duta.html; }
+    location = /duta.json { default_type application/json; alias /var/lib/movie-duta/catalog.json; }
+    location = /tv { error_page 401 = @movie_login_redirect; default_type text/html; alias /opt/layar/tv.html; }
+    location = /hls.js { default_type application/javascript; try_files $uri =404; }
+    location = /shaka.js { default_type application/javascript; try_files $uri =404; }
+    location = /tv.json { proxy_pass http://127.0.0.1:18096/tv.json; proxy_set_header Cookie ""; proxy_buffering off; }
+    location = /tv-sync { client_max_body_size 1k; proxy_pass http://127.0.0.1:18096/tv-sync; proxy_set_header Cookie ""; }
+    location = /koleksi.json { alias /run/layar/koleksi.json; default_type application/json; }
+    location /film/ {
+        if ($uri ~ "/[.]") { return 404; }
+        if ($uri !~* "[.](mp4|m4v|mov|ogv|webm|mkv|jpg|jpeg|png|webp)$") { return 404; }
+        include /opt/layar/film.inc;
+        sendfile off;
+        max_ranges 1;
+        types {
+            video/mp4 mp4 m4v;
+            video/webm webm;
+            video/ogg ogv;
+            video/quicktime mov;
+            video/x-matroska mkv;
+            image/jpeg jpg jpeg;
+            image/png png;
+            image/webp webp;
+        }
+    }
+    location / { return 404; }
+}
+LAYAR_END
+cat >"$stage/layar.service" <<'LAYAR_END'
+[Unit]
+Description=Indeks video Layar
+After=network.target
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+RuntimeDirectory=layar
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStartPre=+/usr/bin/python3 -IB /opt/layar/apply.py
+ExecStart=/usr/bin/python3 -IB /opt/layar/scan.py
+ExecStartPost=-+/usr/bin/python3 -IB /opt/layar/bridge.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=180
+MemoryMax=80M
+Nice=15
+LAYAR_END
+cat >"$stage/layar.timer" <<'LAYAR_END'
+[Unit]
+Description=Perbarui koleksi film setiap lima menit
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+[Install]
+WantedBy=timers.target
+LAYAR_END
+cat >"$stage/layar.path" <<'LAYAR_END'
+[Unit]
+Description=Pindai ulang Layar ketika folder film diubah
+[Path]
+PathChanged=/etc/layar.conf
+Unit=layar.service
+[Install]
+WantedBy=multi-user.target
+LAYAR_END
+cat >"$stage/apply.py" <<'LAYAR_END'
+"""Translate the root-owned setting into one validated Nginx alias."""
+from pathlib import Path
+import os,stat,subprocess,tempfile,re,sys
+config=Path('/etc/layar.conf')
+active=Path('/opt/layar/film.inc')
+def parse(data):
+    lines=[line.strip() for line in data.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    if len(lines)!=1 or lines[0].partition('=')[0].strip()!='FILM_DIR' or '=' not in lines[0]:
+        raise ValueError('Gunakan satu baris FILM_DIR=/mnt/External/Media/Movie')
+    raw=lines[0].partition('=')[2].strip()
+    if raw.startswith('"') and raw.endswith('"'):raw=raw[1:-1]
+    raw=raw.rstrip('/')
+    if not raw.startswith(('/mnt/','/media/','/srv/')) or raw=='/mnt/External' or not all(
+        part and not part.startswith('.') and re.fullmatch(r'[\w .()+,-]+',part)
+        for part in raw.split('/')[1:]):
+        raise ValueError('Gunakan jalur folder film di /mnt, /media atau /srv. Hindari symlink dan karakter khusus.')
+    return raw
+def write(data):
+    with tempfile.NamedTemporaryFile(dir=active.parent,delete=False) as f:
+        f.write(data)
+    os.chmod(f.name,0o644)
+    os.replace(f.name,active)
+def apply(initial=False):
+    st=config.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o022 or st.st_size>4096:
+        raise ValueError('/etc/layar.conf harus milik root dan tidak dapat ditulis pengguna lain.')
+    root=parse(config.read_text(encoding='utf-8'))
+    value=('alias "'+root+'/";\n').encode()
+    old=active.read_bytes() if active.exists() else None
+    if old==value:return
+    if not initial:
+        subprocess.run(['/usr/sbin/runuser','-u','www-data','--','/usr/bin/python3','-I','-c',
+            'import os,sys; p=sys.argv[1]; sys.exit(0 if os.path.realpath(p)==p and os.path.isdir(p) and os.access(p,5) else "Folder belum terpasang, symlink atau tidak terbaca www-data. Jalur lama dipertahankan.")',root],check=True,timeout=15)
+    write(value)
+    if not initial:
+        try:
+            subprocess.run(['/usr/sbin/nginx','-t'],check=True,timeout=15)
+            subprocess.run(['/usr/bin/systemctl','reload','nginx'],check=True,timeout=30)
+        except BaseException:
+            if old is None:active.unlink(missing_ok=True)
+            else:write(old)
+            raise
+    print('Folder film aktif:',root)
+if __name__=='__main__': apply('--initial' in sys.argv)
+LAYAR_END
+cat >"$stage/layar-dlna.service" <<'LAYAR_END'
+[Unit]
+Description=Layar STB - MiniDLNA
+After=network.target
+ConditionPathExists=/run/layar-dlna.conf
+StartLimitBurst=4
+StartLimitIntervalSec=180
+[Service]
+Type=simple
+User=minidlna
+Group=minidlna
+SupplementaryGroups=www-data
+RuntimeDirectory=layar-dlna
+CacheDirectory=layar-dlna
+CacheDirectoryMode=0700
+RuntimeDirectoryMode=0750
+ExecStart=/usr/sbin/minidlnad -S -r -f /run/layar-dlna.conf -P /run/layar-dlna/server.pid
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=25
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+IPAddressDeny=any
+IPAddressAllow=localhost @MOVIE_LAN@ 239.255.255.250/32
+UMask=0077
+LAYAR_END
+cat >"$stage/bridge.py" <<'LAYAR_END'
+"""Publish a video-only MiniDLNA configuration from Layar's validated alias."""
+import hashlib,ipaddress,json,os,re,subprocess as sp,sys,tempfile
+from pathlib import Path
+cfg=Path('/run/layar-dlna.conf')
+unit='layar-dlna.service'
+def command(*args,**kw):return sp.run(args,timeout=45,**kw)
+def running():
+    return command('systemctl','is-active','--quiet',unit).returncode==0
+def host(rows):
+    candidates=[]
+    for dev in rows:
+        name=dev['ifname']
+        if 'UP' not in dev['flags'] or 'MULTICAST' not in dev['flags'] or not re.fullmatch(r'[a-zA-Z0-9_.-]+',name):continue
+        for item in dev['addr_info']:
+            ip=item.get('local','')
+            if item['family']=='inet' and ipaddress.ip_address(ip) in ipaddress.ip_network('@MOVIE_LAN@'):
+                if ip=='@MOVIE_IP@':candidates.append((name,ip))
+    if not candidates:raise ValueError('IP @MOVIE_IP@ belum aktif pada antarmuka multicast')
+    return min(candidates)
+def render(folder,iface,stamp):
+    return f"""# Layar {stamp}
+friendly_name=Layar STB
+port=8200
+network_interface={iface}
+media_dir=V,{folder}
+db_dir=/var/cache/layar-dlna
+log_dir=/run/layar-dlna
+inotify=no
+notify_interval=60
+enable_tivo=no
+strict_dlna=no
+max_connections=8
+"""
+def sync():
+    line=Path('/opt/layar/film.inc').read_text().strip()
+    folder=re.fullmatch('alias "(.+)/";',line).group(1)
+    if not folder.startswith(('/mnt/','/srv/','/media/')) or any(s.startswith('.') for s in folder.split('/')):
+        raise ValueError('Folder tidak valid')
+    # Parse the mutable catalogue without root privileges.
+    result=command('runuser','-u','www-data','--','/usr/bin/python3','-I','-c',
+       """import json,hashlib,sys,os
+p=sys.argv[1]
+if not os.path.isdir(p) or not os.access(p,5) or os.path.realpath(p)!=p:sys.exit(1)
+a=json.load(open('/run/layar/koleksi.json'))['items']
+print(hashlib.sha256(repr(sorted((v['key'],v['mtime']) for v in a)).encode()).hexdigest())""",
+       folder,text=True,stdout=sp.PIPE)
+    stamp=result.stdout.strip()
+    if result.returncode or not re.fullmatch('[a-f0-9]{64}',stamp):
+        if running():command('systemctl','stop',unit)
+        print('Menunggu folder film. Dicoba lagi saat pemindaian berikutnya.')
+        return
+    iface,ip=host(json.loads(sp.check_output(['ip','-j','-4','addr','show'],timeout=8)))
+    value=render(folder,iface,stamp)
+    old=cfg.read_text() if cfg.is_file() else ''
+    active=running()
+    if old==value and active:return
+    if active and old.partition('\n')[2]==value.partition('\n')[2]:
+        # Avoid disconnecting an ongoing stream for an ordinary catalogue change.
+        if sp.check_output(['ss','-Hnt','state','established','sport = :8200'],timeout=5).strip():
+            print('Tunda pemindaian DLNA sampai pemutaran selesai.')
+            return
+    with tempfile.NamedTemporaryFile(mode='w',dir=cfg.parent,delete=False) as f:f.write(value)
+    os.chmod(f.name,0o644)
+    os.replace(f.name,cfg)
+    command('systemctl','restart',unit,check=True)
+    print('Layar STB',iface,ip,folder)
+if __name__=='__main__':
+    try:sync()
+    except Exception:
+        # Do not continue serving an obsolete media path after a failed switch.
+        command('systemctl','stop',unit)
+        raise
+LAYAR_END
+cat >"$stage/duta.html" <<'LAYAR_END'
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Movie • Duta</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDAgODQwIj4KPHBhdGggZmlsbD0iIzQyYzdmYSIgZD0iTTI3IDczOFEtMzUgNDkzIDE5MyAyNzBRMjE5IDE2MyA4OCA3M1EyNTggNjUgNDM4IDIwN0M1NjkgMjM1IDc0MCAzMTYgODE1IDM3OFE4MjUgMzkxIDgxOSA0MDRRNzk2IDM3NSA3MzggMzg4UTY1NSAzNzEgNTk1IDQxMFE0NjkgNDI3IDM4NCA1MzFRMzc1IDUzNiAzNTYgNTM3UTExOCA1NDIgMjcgNzM4Ii8+CjxwYXRoIGZpbGw9IiMwNDBjMWIiIGQ9Ik0yMzkgMzYwUTE5NSA0NDIgMjEyIDUwN1ExNTIgNDQxIDIzOSAzNjBNMzEyIDMzNVEyNjAgNDA1IDI3MiA1MDJRMjA1IDQxNyAzMTIgMzM1TTM4NCAzMjJRMzI1IDQwNCAzMzEgNDk3UTI2NyA0MDUgMzg0IDMyMk01MzAgMzAwTDY2NiAzNjJMNjQxIDM2OFE1NzAgNDA0IDU2NiAzMzFaIi8+CjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNTkwIDM0M2wxOCA3cS0yIDExIDYgMTdxLTI0IDAtMjQtMjQiLz4KPHBhdGggZmlsbD0iIzk0ZjhhYyIgZD0iTTIxMyA2NzFRMjcwIDU0OSA0MDAgNTUxUTQ2NyA0NDcgNTk3IDQyM1E2NTMgMzc3IDczOCAzOTVRNzQxIDQwNSA3NzcgNDM2UTc2MSA0OTQgNjM1IDQ3NEM1MDYgNDU5IDQ2NCA2NDggNTg5IDY3MVE2MzQgNjgwIDY1NyA2NTJRNjgxIDcyNyA2MDAgNzYyTDYxMSA3MzhDNTQ4IDc3MyA0OTQgNjMxIDM1NCA2ODBRMzY5IDY1NiA0MDUgNjQ1UTM0MCA2NDcgMjgyIDY5MVEyOTYgNjM5IDM1MiA2MTRRMjY1IDYyMCAyMTMgNjcxTTc2OCA0NzRRNzg1IDQ1OCA3ODYgNDM2TDgxNyAzOThRODA5IDQ2MyA3NzkgNDg2Wk02NjIgNDkwUTY4NiA0OTQgNzA1IDQ5MFE2OTYgNTQ0IDY2MSA1ODJRNjY5IDUzNSA2NjIgNDkwTTczNCA0ODVMNzU2IDQ3OEw3NzAgNDkwUTc1OCA1MzcgNzM0IDU2NFE3NDEgNTE5IDczNCA0ODVNNTk4IDY2MFE2MjUgNjIzIDYzOCA1NzhRNjUyIDYxMyA2NDIgNjU2UTYyMiA2NjYgNTk4IDY2MCIvPgo8ZyBmaWxsPSIjMDQwYzFiIj48Y2lyY2xlIGN4PSI2ODMiIGN5PSI0MzMiIHI9IjgiLz48Y2lyY2xlIGN4PSI3MDkiIGN5PSI0MTciIHI9IjgiLz48Y2lyY2xlIGN4PSI3MTUiIGN5PSI0NDkiIHI9IjgiLz48L2c+PC9zdmc+Cg==">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0e14;color:#f8f9fb;font:15px system-ui}header,main{max-width:1460px;margin:auto;padding:0 5%}
+input,button,select{font:inherit;color:inherit;background:#191f2a;border:1px solid #313949;padding:10px 16px;border-radius:24px;max-width:100%}input{width:min(44vw,310px)}
+h1{font-size:clamp(29px,4vw,48px);margin:20px 0 4px;letter-spacing:-1px}p,small{color:#acb7cc}section{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:24px 0}section small{margin-left:auto}button,select{cursor:pointer}button.on{background:#9aefaf;color:#161b25;font-weight:700}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:24px 17px;padding-bottom:45px}#grid a{text-decoration:none;color:inherit;min-width:0}#grid b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:9px 0 3px}article{aspect-ratio:2/3;background:linear-gradient(150deg,#304967,#131a24);border-radius:15px;display:grid;place-items:center;position:relative;overflow:hidden;padding:12px;text-align:center;font-size:18px;font-weight:bold}img{position:absolute;width:100%;height:100%;object-fit:cover;inset:0}a:hover article,:focus-visible{outline:3px solid #9aefaf;outline-offset:2px}#grid a:hover b{color:#9aefaf}
+@media(max-width:600px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}section small{margin:0;width:100%}section>*{padding:7px 10px;font-size:13px}}
+</style>
+<style>
+header.movie{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;min-height:82px;height:auto;margin-block:0 12px}
+@media(max-width:400px){header.movie .mark{gap:5px;font-size:18px}header.movie .mark svg{width:25px}.movie-logout button{padding:5px!important}}.movie-logout{margin:0;display:inline-flex}.movie-logout button{font:600 11px system-ui;letter-spacing:0;padding:6px 8px;border:1px solid #303948;background:#171f2d;color:#9aefaf;border-radius:8px}.movie .mark{display:flex;align-items:center;color:#fff;font-size:23px;letter-spacing:1px;font-weight:850;gap:9px}.mark svg{width:34px;color:#9aefaf}
+.movie .tabs{display:flex;align-items:center;gap:4px;background:#131a24;border:1px solid #273040;border-radius:30px;padding:4px}.movie .tabs a{background:none;border:0;border-radius:24px;padding:10px 19px;text-decoration:none;color:#c6cfdb;font-size:15px;font-weight:650}
+.movie .tabs a[aria-current]{background:#9aefaf;color:#141820}.movie .tabs a:hover{box-shadow:inset 0 0 0 1px #9aefaf}.movie>:last-child{justify-self:end;max-width:100%;min-width:0}
+@media(max-width:760px){header.movie{grid-template-columns:1fr 1fr;gap:12px;padding-block:12px}.movie .mark{font-size:20px}.movie .tabs{grid-column:1/-1;grid-row:2;justify-self:stretch}.movie .tabs a{flex:1;text-align:center;padding:9px 6px}.movie>:last-child{font-size:13px;padding:9px;grid-row:1;grid-column:2}}
+</style>
+<header class="movie"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 840"><path fill="#42c7fa" d="M27 738Q-35 493 193 270Q219 163 88 73Q258 65 438 207C569 235 740 316 815 378Q825 391 819 404Q796 375 738 388Q655 371 595 410Q469 427 384 531Q375 536 356 537Q118 542 27 738"/><path fill="#040c1b" d="M239 360Q195 442 212 507Q152 441 239 360M312 335Q260 405 272 502Q205 417 312 335M384 322Q325 404 331 497Q267 405 384 322M530 300L666 362L641 368Q570 404 566 331Z"/><path fill="white" d="M590 343l18 7q-2 11 6 17q-24 0-24-24"/><path fill="#94f8ac" d="M213 671Q270 549 400 551Q467 447 597 423Q653 377 738 395Q741 405 777 436Q761 494 635 474C506 459 464 648 589 671Q634 680 657 652Q681 727 600 762L611 738C548 773 494 631 354 680Q369 656 405 645Q340 647 282 691Q296 639 352 614Q265 620 213 671M768 474Q785 458 786 436L817 398Q809 463 779 486ZM662 490Q686 494 705 490Q696 544 661 582Q669 535 662 490M734 485L756 478L770 490Q758 537 734 564Q741 519 734 485M598 660Q625 623 638 578Q652 613 642 656Q622 666 598 660"/><g fill="#040c1b"><circle cx="683" cy="433" r="8"/><circle cx="709" cy="417" r="8"/><circle cx="715" cy="449" r="8"/></g></svg>Movie<form class="movie-logout" action="/logout" method="post" onsubmit="event.preventDefault();fetch(this.action,{method:'POST',headers:{'X-Movie-Logout':'1'},credentials:'same-origin'}).then(r=>{if(!r.ok)throw Error();location.replace('/login')}).catch(()=>this.submit())"><button type="submit" title="Keluar dari Movie" aria-label="Keluar dari Movie">Keluar</button></form></div><div class="tabs" role="navigation" aria-label="Menu utama"><a href="/">Private</a><a href="/tv">TV</a><a href="/duta" aria-current="page">Duta</a></div><form id=lookup><input id=q type=search placeholder="Judul / aktor" maxlength="80" aria-label="Cari judul atau aktor"><button type=submit>Cari</button></form></header>
+<style>
+#watch{width:min(1120px,96vw);background:#10141c;color:#f6f6f6;padding:15px;border:0;border-radius:16px;max-height:96vh;max-height:96dvh}
+#watch::backdrop{background:#000e}body:has(#watch[open]){overflow:hidden}
+#watch .row{display:flex;align-items:center;gap:9px;justify-content:space-between}
+#filmTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#watch button{border:0;background:#1c222e;padding:9px 14px;color:white;font-size:14px;white-space:nowrap}
+#watch button:focus-visible,#watch button:hover{outline:2px solid #9aefaf}
+#watch .tools{margin-top:10px;flex-wrap:wrap}
+#watch small{color:#b2c1ce;margin-right:auto}
+#stage{margin:12px auto 0;background:black;width:min(100%,calc((100dvh - 166px)*1.77778));aspect-ratio:16/9;position:relative;overflow:hidden}
+#stage iframe{border:0;display:block;position:absolute;top:0;left:0;transform-origin:0 0;background:black}
+#stage.source{width:100%;height:64vh;aspect-ratio:auto}
+#stage iframe:fullscreen{clip-path:none!important;transform:none!important;width:100%!important;height:100%!important}
+#cinema:fullscreen{display:flex;flex-direction:column;background:#000;color:white;padding:0 0 env(safe-area-inset-bottom)}
+#cinema:fullscreen #stage{flex:1 1 0;min-height:0;width:100%;margin:0;aspect-ratio:auto}
+#cinema:fullscreen .tools{margin:0;padding:4px 8px;justify-content:center;gap:5px;opacity:.28;transition:opacity .2s}
+#cinema:fullscreen .tools:is(:hover,:focus-within),#cinema:fullscreen.showTools .tools{opacity:1}
+#cinema:fullscreen small{display:none}
+#cinema:fullscreen button{padding:7px 10px;font-size:13px}
+#cinema #adjust{text-align:center;padding-bottom:5px}
+#watch button[hidden]{display:none}
+@media(pointer:coarse){#cinema:fullscreen .tools{opacity:1}}
+#adjust:not([hidden]){display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px}#shift{padding:0;min-width:55px;flex:1;accent-color:#9aefaf}
+#watch #exitFilm{color:#9aefaf}
+@media(max-width:620px){#watch{padding:10px;width:98vw}#watch small{width:100%}#watch button{padding:8px 11px}}
+@media(max-height:440px){#watch{padding:6px}#watch small{display:none}#stage{margin-top:5px;width:min(100%,calc((100dvh - 105px)*1.77778))}#watch .tools{margin-top:4px}}
+</style>
+<dialog id="watch" aria-labelledby="filmTitle"><div class="row"><strong id="filmTitle"></strong><button id="exitFilm">Tutup ×</button></div>
+<div id="cinema"><div id="stage"></div>
+<div class="row tools"><small id="playerInfo">Pilih Sumber untuk server atau episode.</small><button id="align" aria-expanded="false">Posisi</button><button id="sourceView">Sumber</button><button id="uncrop" aria-pressed="false">Utuh</button><button id="fullView">Layar penuh</button></div><div id="adjust" hidden><label for="shift">Posisi video</label> <input id="shift" type="range" min="70" max="340" step="1" value="158"> <button id="restorePos">Reset</button></div></div></dialog>
+<script>
+const watch=document.getElementById('watch'),stage=document.getElementById('stage'),sourceView=document.getElementById('sourceView'),fullView=document.getElementById('fullView')
+let frame,src
+const align=document.getElementById('align'),adjust=document.getElementById('adjust'),shift=document.getElementById('shift')
+const cinema=document.getElementById('cinema'),uncrop=document.getElementById('uncrop')
+let whole=false,fadeTimer
+function toggleWhole(on){
+ whole=on
+ uncrop.textContent=on?'Fokus':'Utuh'
+ uncrop.setAttribute('aria-pressed',String(on))
+ align.hidden=on||stage.classList.contains('source')
+ adjust.hidden=true
+ align.setAttribute('aria-expanded','false')
+ fitFrame()
+}
+uncrop.onclick=()=>toggleWhole(!whole)
+function fitFrame(){
+ if(!frame||!stage.clientWidth)return
+ if(stage.classList.contains('source')){frame.style.cssText='width:100%;height:100%';return}
+ const {width:w,height:h}=stage.getBoundingClientRect()
+ if(whole){
+  const k=Math.min(w/970,h/880)
+  frame.style.cssText='width:970px;height:880px;transform:translate('+((w-970*k)/2)+'px,'+((h-880*k)/2)+'px) scale('+k+')'
+  return
+ }
+ // Keep the same one-column source layout on phones and desktops.
+ const scale=Math.min(w/960,h/540),top=Number(shift.value)
+ frame.style.cssText='width:970px;height:880px;clip-path:inset('+top+'px 5px '+(340-top)+'px 5px);transform:translate('+((w-960*scale)/2-5*scale)+'px,'+((h-540*scale)/2-top*scale)+'px) scale('+scale+')'
+}
+align.onclick=()=>{adjust.hidden=!adjust.hidden;align.setAttribute('aria-expanded',String(!adjust.hidden))}
+shift.oninput=fitFrame
+shift.onchange=()=>{try{localStorage.setItem('movie-align:'+src,shift.value)}catch{}}
+document.getElementById('restorePos').onclick=()=>{shift.value=shift.defaultValue;shift.onchange();fitFrame()}
+const mobileDuta=matchMedia('(max-width:760px),(pointer:coarse) and (max-width:1100px)')
+const retryFilm=document.createElement('button')
+retryFilm.textContent='Muat ulang'
+retryFilm.onclick=()=>{frame.remove();frame=null;view(true)}
+sourceView.before(retryFilm)
+function view(source){
+ retryFilm.hidden=!mobileDuta.matches||!source
+ document.getElementById('playerInfo').textContent=mobileDuta.matches?'Ketuk Play di dalam pemutar. Geser untuk memilih server.':'Pilih Sumber untuk server atau episode.'
+ adjust.hidden=true;align.hidden=source;align.setAttribute('aria-expanded','false')
+ stage.classList.toggle('source',source)
+ sourceView.textContent=source?'Fokus video':'Sumber'
+ sourceView.setAttribute('aria-pressed',String(source))
+ uncrop.hidden=source
+ toggleWhole(false)
+ fullView.hidden=!cinema.requestFullscreen
+ if(!frame){
+  frame=document.createElement('iframe')
+  frame.title=document.getElementById('filmTitle').textContent
+  frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation')
+  frame.allow='fullscreen; autoplay; picture-in-picture'
+  frame.allowFullscreen=true
+  frame.referrerPolicy=mobileDuta.matches?'strict-origin':'no-referrer'
+  frame.setAttribute('scrolling',source?'auto':'no')
+  frame.src=src+(source?'#ploader':'#top')
+  stage.append(frame)
+ }else{
+  frame.setAttribute('scrolling',source?'auto':'no')
+  frame.src=src+(source?(mobileDuta.matches?'#ploader':'#fb-root'):'#top')
+ }
+ fitFrame()
+}
+function openFilm(x){
+ src='https://dutafilm32.mantab.men'+x.path
+ document.getElementById('filmTitle').textContent=x.title
+ shift.value=shift.defaultValue
+ try{shift.value=localStorage.getItem('movie-align:'+src)||shift.defaultValue}catch{}
+ watch.showModal();view(mobileDuta.matches)
+}
+sourceView.onclick=()=>view(!stage.classList.contains('source'))
+fullView.onclick=async()=>{try{if(document.fullscreenElement===cinema)await document.exitFullscreen()
+ else await cinema.requestFullscreen()}catch{document.getElementById('playerInfo').textContent='Gunakan tombol layar penuh pada video.'}}
+new ResizeObserver(fitFrame).observe(stage)
+document.addEventListener('fullscreenchange',()=>{
+ const active=document.fullscreenElement===cinema
+ fullView.textContent=active?'Keluar':'Layar penuh'
+ cinema.classList.toggle('showTools',active)
+ clearTimeout(fadeTimer)
+ if(active)fadeTimer=setTimeout(()=>cinema.classList.remove('showTools'),2700)
+ requestAnimationFrame(fitFrame)
+})
+document.getElementById('exitFilm').onclick=()=>watch.close()
+watch.onclose=()=>{stage.replaceChildren();frame=null}
+</script>
+<style>
+#lookup{display:flex;gap:7px;width:min(30vw,360px)}#lookup input{width:100%;min-width:0}#lookup button{background:#9aefaf;color:#121722;font-weight:700}
+#filters{margin:18px 0 12px}#filters select{max-width:180px}#pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0 22px}#status{color:#c5cede;margin-right:auto}button:disabled{opacity:.45;cursor:default}
+@media(max-width:760px){header.movie #lookup{width:100%;padding:0;grid-column:2}header.movie{grid-template-columns:auto 1fr}#lookup input,#lookup button{padding:10px;font-size:13px}#status{width:100%}#pager{gap:4px}#pager button,#jump{padding:8px 7px;font-size:12px}#filters select{max-width:46%}}
+
+@media(max-width:760px),(pointer:coarse) and (max-width:1100px){
+ #watch[open]{display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;border-radius:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+ #watch>.row{padding:4px 10px}
+ #watch #cinema{display:flex;flex:1;min-height:0;flex-direction:column;background:black}
+ #watch #stage{margin:0;width:100%;height:auto;min-height:0;flex:1;aspect-ratio:auto}
+ #watch .tools{padding:4px;margin:0;gap:4px;justify-content:center;background:#10141c}
+ #watch button{min-height:42px;font-size:13px;padding:5px 9px}
+ #watch small{width:100%;text-align:center;margin:0;font-size:12px}
+ #watch #adjust{flex-wrap:wrap;color:white}
+ #filmTitle{min-width:0}
+ #filters{gap:6px}#filters>*{min-height:42px}
+ #pager>*{max-width:100%}
+}
+@media(max-width:600px){
+ header.movie{grid-template-columns:minmax(0,1fr);gap:8px}
+ header.movie #lookup{grid-column:1;grid-row:3;width:100%}
+ header.movie .tabs{grid-column:1}
+ #lookup input{font-size:16px!important}
+ #grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}
+ #filters select{max-width:none;flex:1 1 42%;min-width:0}
+}
+@media(max-height:500px){#watch small{display:none}}
+</style>
+<main><h1>Duta</h1><p>Cari judul atau nama aktor di katalog online. Pilih poster untuk membuka pemutar.</p>
+<section id=filters><select id=year aria-label=Tahun><option value="">Semua tahun</option></select><select id=genre aria-label=Genre><option value="">Semua genre</option></select><select id=country aria-label=Negara><option value="">Semua negara</option></select><button id=reset>Reset</button></section>
+<div id=pager><small id=status role=status>Memuat…</small><button id=prev disabled>‹ Sebelumnya</button><select id=jump aria-label="Ke halaman" hidden></select><button id=next disabled>Berikutnya ›</button></div><div id=grid></div></main>
+<script>
+const $=id=>document.getElementById(id),el=t=>document.createElement(t)
+let kind='Semua',controller,params={},page=1
+for(let k of ['Semua','Film','Serial TV','Anime']){
+ let b=el('button');b.textContent=k;b.dataset.kind=k;b.onclick=()=>{kind=k;start()};$('filters').insertBefore(b,$('year'))
+}
+for(let y=new Date().getFullYear();y>=2000;y--)$('year').add(new Option(y,y))
+$('year').add(new Option('Sebelum 2000','under2k'))
+for(let [k,values] of Object.entries({"genre": ["action", "adventure", "animation", "comedy", "crime", "documentary", "drama", "family", "fantasy", "history", "horror", "music", "mystery", "politics", "reality", "romance", "sci-fi", "soap", "thriller", "tv movie", "war", "western"], "country": ["afghanistan", "albania", "algeria", "angola", "argentina", "australia", "austria", "azerbaijan", "bahamas", "bangladesh", "belarus", "belgium", "bermuda", "bolivia", "bosnia", "brazil", "bulgaria", "cambodia", "canada", "chad", "chile", "china", "colombia", "congo", "cote d'ivoire", "croatia", "cyprus", "czech republic", "denmark", "dominica", "dominican republic", "ecuador", "egypt", "estonia", "ethiopia", "finland", "france", "georgia", "germany", "ghana", "greece", "guatemala", "herzegovina", "honduras", "hong kong", "hungary", "iceland", "india", "indonesia", "iraq", "ireland", "israel", "italy", "japan", "jordan", "kazakhstan", "kenya", "korea", "kuwait", "latvia", "lebanon", "libyan arab jamahiriya", "lithuania", "luxembourg", "macedonia", "malaysia", "malta", "mauritius", "mexico", "monaco", "mongolia", "morocco", "netherlands", "netherlands antilles", "nevis", "new zealand", "niger", "nigeria", "norway", "oman", "pakistan", "paraguay", "peru", "philippines", "poland", "portugal", "puerto rico", "qatar", "reunion", "romania", "rwanda", "saudi arabia", "serbia", "singapore", "slovakia", "slovenia", "south africa", "spain", "sweden", "switzerland", "taiwan", "thailand", "tunisia", "turkey", "uganda", "ukraine", "united arab emirates", "united kingdom", "united states", "uruguay", "venezuela", "vietnam", "zambia"]}))for(let v of values)$(k).add(new Option(v.replace(/\b[a-z]/g,c=>c.toUpperCase()),v))
+function render(rows){
+ $('grid').replaceChildren()
+ for(let x of rows){
+ if(!/^\/watch\/[\p{L}\p{N}._-]+\.html$/u.test(x.path))continue
+ let a=el('a'),pic=el('article'),name=el('b'),meta=el('small')
+ a.href='#watch';a.title=x.title;a.onclick=e=>{e.preventDefault();openFilm(x)}
+ pic.textContent=x.title
+ if(/^https:\/\/image\.tmdb\.org\/t\/p\/w\d+\/[\w.-]+$/.test(x.poster)){let img=el('img');img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';img.onerror=()=>img.remove();img.src=x.poster;pic.append(img)}
+ name.textContent=x.title;meta.textContent='▶  '+x.kind;a.append(pic,name,meta);$('grid').append(a)
+ }
+}
+function start(){
+ params={}
+ const q=$('q').value.trim()
+ if(q)params.q=q
+ if(kind==='Film')params.media_type='movie'
+ if(kind==='Serial TV')params.media_type='tv'
+ if(kind==='Anime')params.category='1'
+ for(let k of ['genre','country','year'])if($(k).value)params[k]=$(k).value
+ for(let b of document.querySelectorAll('[data-kind]'))b.classList.toggle('on',b.dataset.kind===kind)
+ load(1)
+}
+async function load(n){
+ controller?.abort()
+ const me=controller=new AbortController(),online=Object.keys(params).length>0
+ const p=new URLSearchParams(params)
+ if(n>1)p.set('page',n)
+ $('jump').hidden=true;$('prev').disabled=$('next').disabled=true
+ $('status').textContent=online?'Mencari di Dutafilm…':'Memuat beranda…'
+ $('grid').replaceChildren()
+ try{
+  const r=await fetch(online?'/duta-search?'+p:'/duta.json',{signal:me.signal,cache:'no-store'})
+  if(!r.ok)throw Error()
+  const d=await r.json()
+  if(me!==controller)return
+  page=n
+  render(d.items)
+  if(d.last>1){
+   $('jump').length=0
+   for(let i=1;i<=d.last;i++)$('jump').add(new Option('Hal. '+i,i))
+   $('jump').value=n;$('jump').hidden=false
+  }
+  $('prev').disabled=n<=1;$('next').disabled=!(n<d.last)
+  $('status').textContent=online?(!d.items.length?'Tidak ada hasil. Coba kata lain atau reset filter.':(d.total||d.items.length)+' hasil • Halaman '+n+' dari '+d.last+(d.stale?' • Cache':'')):'Beranda • '+d.items.length+' judul • '+d.time
+ }catch(e){
+  if(me!==controller)return
+  $('status').textContent='Katalog tidak merespons. Tekan Cari untuk mencoba lagi.'
+  $('prev').disabled=n<=1;page=n
+ }
+}
+$('lookup').onsubmit=e=>{e.preventDefault();start()}
+$('q').onsearch=()=>{if(!$('q').value)start()}
+$('jump').onchange=()=>load(Number($('jump').value))
+$('prev').onclick=()=>load(page-1);$('next').onclick=()=>load(page+1)
+for(let k of ['year','genre','country'])$(k).onchange=start
+$('reset').onclick=()=>{kind='Semua';for(let k of ['genre','year','country','q'])$(k).value='';start()}
+start()
+</script></html>
+
+LAYAR_END
+cat >"$stage/duta.py" <<'LAYAR_END'
+import json,os,re,tempfile,datetime,subprocess
+from html.parser import HTMLParser
+from pathlib import Path
+base='https://dutafilm32.mantab.men'
+class Catalog(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.kind='Film';self.heading=False;self.current=None;self.items={}
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='h3':self.heading=True
+        if tag=='a':
+            self.current=None
+            path=a.get('href') or ''
+            title=' '.join((a.get('title') or '').split())[:180]
+            if title and re.fullmatch(r'/watch/[\w.-]+\.html',path) and len(self.items)<500:
+                year=re.search(r'\b(?:19|20)\d\d\b',title)
+                self.current=self.items.setdefault(path,dict(title=title,year=year[0] if year else '',kind=self.kind,path=path,poster=''))
+        if tag=='img' and self.current:
+            src=a.get('src') or ''
+            if re.fullmatch(r'https://image\.tmdb\.org/t/p/w\d+/[\w.-]+',src):
+                self.current['poster']=src
+    def handle_endtag(self,tag):
+        if tag=='h3':self.heading=False
+        if tag=='a':self.current=None
+    def handle_data(self,text):
+        if self.heading:self.kind={'Movies List':'Film','Series List':'Serial TV','Anime':'Anime'}.get(text.strip(),self.kind)
+def update(out):
+    raw=subprocess.check_output(['/usr/bin/curl','-q','-fsS','--proto','=https','--max-time','23','--max-filesize','2500000',base+'/'],timeout=26)
+    p=Catalog();p.feed(raw.decode('utf-8','replace'));p.close()
+    items=list(p.items.values())
+    if len(items)<5:raise RuntimeError('Katalog tidak lengkap, cache lama dipertahankan')
+    with tempfile.NamedTemporaryFile(mode='w',dir=out.parent,delete=False) as f:
+        json.dump(dict(items=items,time=datetime.datetime.now().strftime('%d/%m %H:%M')),f)
+    os.chmod(f.name,0o644);os.replace(f.name,out)
+    print(len(items),'judul Duta')
+if __name__=='__main__':update(Path('/var/lib/movie-duta/catalog.json'))
+LAYAR_END
+cat >"$stage/movie-duta.service" <<'LAYAR_END'
+[Unit]
+Description=Sinkronisasi katalog Movie Duta
+After=network.target
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+StateDirectory=movie-duta
+ExecStart=/usr/bin/python3 -IB /opt/layar/duta.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=60M
+TimeoutStartSec=40
+Nice=15
+LAYAR_END
+cat >"$stage/movie-duta.timer" <<'LAYAR_END'
+[Unit]
+Description=Pembaruan Duta setiap enam jam
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00 Asia/Jakarta
+Persistent=true
+[Install]
+WantedBy=timers.target
+LAYAR_END
+cat >"$stage/search_duta.py" <<'LAYAR_END'
+import os,sys,time,json,re,socket,subprocess,html
+from collections import OrderedDict
+from urllib.parse import urlsplit,parse_qs,urlencode
+from http.server import HTTPServer,BaseHTTPRequestHandler
+sys.path.insert(0,os.path.dirname(os.path.realpath(__file__)))
+from duta import Catalog,base
+sys.path.pop(0)
+cache=OrderedDict()
+def query(raw):
+    if len(raw)>1024:raise ValueError()
+    d=parse_qs(raw,max_num_fields=8)
+    if any(k not in ('page','q','genre','country','media_type','year','category') or len(v)!=1 for k,v in d.items()):raise ValueError()
+    out={}
+    for k,a in d.items():
+        v=' '.join(a[0].split())
+        if not v:continue
+        if k=='q':
+            if len(v)>80:raise ValueError()
+        elif k=='page':
+            if not re.fullmatch('[1-9][0-9]{0,3}',v):raise ValueError()
+            if v=='1':continue
+        elif k=='year':
+            if not re.fullmatch(r'(19|20)[0-9]{2}|under2k',v):raise ValueError()
+        elif k=='category':
+            if v!='1':raise ValueError()
+        elif k=='media_type':
+            if v not in ('movie','tv'):raise ValueError()
+        elif not re.fullmatch(r"[a-z0-9 .'-]{1,42}",v):raise ValueError()
+        out[k]=v
+    return out
+class Results(Catalog):
+    def handle_starttag(self,tag,attrs):
+        super().handle_starttag(tag,attrs)
+        if self.current and tag=='div' and dict(attrs).get('class')=='sublangtv':self.current['kind']='Serial TV'
+def extract(s,d):
+    p=Results();p.feed(s);p.close()
+    page=int(d.get('page','1'))
+    pages=[int(n) for n in re.findall(r'href="/explore\?page=(\d{1,4})(?:&|")',s)]
+    total=re.search(r'class="search-label">[^<]*?\|\s*([0-9.,]+)\s+Hasil',s,re.I)
+    if not p.items and not (total and total[1]=='0'):raise RuntimeError()
+    if page>1 and page-1 not in pages:raise RuntimeError()
+    rows=list(p.items.values())
+    if d.get('category')=='1':
+        for x in rows:x['kind']='Anime'
+    return dict(items=rows,page=page,last=max([page]+pages),total=total[1] if total else '')
+def search(d):
+    key=urlencode(sorted(d.items(),key=lambda kv:(kv[0]!='page',kv[0])))
+    old=cache.get(key)
+    if old and time.monotonic()-old[0]<900:return old[1]
+    try:
+        raw=subprocess.check_output(['/usr/bin/curl','-q','-fsS','--proto','=https','--max-time','22','--max-filesize','2000000',base+'/explore?'+key],timeout=25,stderr=subprocess.DEVNULL)
+        data=extract(raw.decode('utf8','replace'),d)
+    except Exception:
+        if old:return dict(old[1],stale=True)
+        raise
+    cache[key]=(time.monotonic(),data);cache.move_to_end(key)
+    if len(cache)>32:cache.popitem(last=False)
+    return data
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def do_GET(self):
+        try:
+            u=urlsplit(self.path)
+            if u.path!='/duta-search':raise ValueError()
+            d=query(u.query)
+        except ValueError:return self.send_error(400)
+        try:
+            data={'ready':True} if not d else search(d)
+            b=json.dumps(data).encode()
+        except Exception:return self.send_error(502)
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(b)))
+        self.send_header('Cache-Control','no-store')
+        self.end_headers()
+        self.wfile.write(b)
+def serve():
+    if os.environ.get('LISTEN_PID')!=str(os.getpid()) or os.environ.get('LISTEN_FDS')!='1':raise SystemExit(1)
+    server=HTTPServer(('127.0.0.1',18097),Handler,bind_and_activate=False)
+    server.socket.close()
+    server.socket=socket.socket(fileno=3)
+    server.socket.setblocking(True)
+    server.timeout=180
+    server.handle_timeout=lambda:sys.exit(0)
+    while True:server.handle_request()
+if __name__=='__main__':serve()
+LAYAR_END
+cat >"$stage/movie-search.socket" <<'LAYAR_END'
+[Unit]
+Description=Movie - pencarian Duta
+[Socket]
+ListenStream=127.0.0.1:18097
+Backlog=8
+[Install]
+WantedBy=sockets.target
+LAYAR_END
+cat >"$stage/movie-search.service" <<'LAYAR_END'
+[Unit]
+Description=Movie - pencarian Duta sesuai permintaan
+Requires=movie-search.socket
+After=movie-search.socket
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/layar/search_duta.py
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=64M
+Nice=12
+LAYAR_END
+cat >"$stage/routes" <<'LAYAR_END'
+    location = /duta-search { proxy_pass http://127.0.0.1:18097; proxy_read_timeout 55s; proxy_pass_request_headers off; proxy_pass_request_body off; proxy_set_header Content-Length ""; }
+    location = /duta { default_type text/html; alias /opt/layar/duta.html; }
+    location = /duta.json { default_type application/json; alias /var/lib/movie-duta/catalog.json; }
+LAYAR_END
+check_tv_version(){
+ for i in {1..25}; do
+  if curl -fsS --max-time 3 http://127.0.0.1:18096/tv.json 2>/dev/null | python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+if d.get("countryVersion")!=2:sys.exit(1)
+for name in ("Singapura","Malaysia"):
+ rows=[x for x in d["items"] if name in x["groups"]]
+ print(name,len(rows),"saluran,",sum(x["health"]=="up" for x in rows),"lolos cek")
+if not d["checked"]:print("Katalog awal, pembaruan masih berjalan.")' 2>/dev/null; then return 0;fi
+  sleep 1
+ done
+ return 1
+}
+if [[ ${1:-} == menu || ( $# == 0 && -f $app/tv.html ) || ( ${1:-} == update && ( ! -f $app/auth-nginx.inc || ! -f /etc/systemd/system/movie-auth.service ) ) ]]; then
+ auth_prepare
+ [[ $existing == 1 && -f $app/tv.html && -f $app/hls.js ]] || die 'Perlu instalasi Movie lengkap. Jalankan bash movie.sh install.'
+ python3 -IB - "$web" "$stage" <<'PY'
+import sys
+from pathlib import Path
+stage=Path(sys.argv[2]);text=Path(sys.argv[1]).read_text()
+routes=(stage/'routes').read_text()
+# Remove this version's page-specific auth redirects for the existing route migration.
+text=text.replace(' error_page 401 = @movie_login_redirect;','')
+text=text.replace('add_header Referrer-Policy no-referrer always;', 'add_header Referrer-Policy same-origin always;')
+mark='    location = /tv {'
+old=routes.split('\n',1)[1]
+if routes not in text and old in text and 'location = /duta-search' not in text:
+    text=text.replace(old,routes)
+if routes not in text:
+    if text.count(mark)!=1 or 'location = /duta' in text:sys.exit('Konfigurasi TV berbeda, perubahan dibatalkan.')
+    text=text.replace(mark,routes+mark)
+if 'include /opt/layar/auth-nginx.inc;' not in text:
+    marker='    root /opt/layar;'
+    if text.count(marker)!=1:sys.exit('Root web berbeda, perubahan dibatalkan.')
+    text=text.replace(marker,marker+'\n    include /opt/layar/auth-nginx.inc;')
+text=text.replace('proxy_pass http://127.0.0.1:18096/tv.json; proxy_buffering off;', 'proxy_pass http://127.0.0.1:18096/tv.json; proxy_set_header Cookie ""; proxy_buffering off;')
+text=text.replace('proxy_pass http://127.0.0.1:18096/tv-sync; }', 'proxy_pass http://127.0.0.1:18096/tv-sync; proxy_set_header Cookie ""; }')
+route='    location = /shaka.js { default_type application/javascript; try_files $uri =404; }'
+if route not in text:
+    mark='    location = /hls.js {'
+    if text.count(mark)!=1 or 'location = /shaka.js' in text:sys.exit('Konfigurasi Shaka berbeda')
+    text=text.replace(mark,route+'\n'+mark)
+for page in ('/', '/tv', '/duta'):
+    marker='location = '+page+' {'
+    if text.count(marker)!=1:sys.exit('Lokasi web berbeda: '+page)
+    text=text.replace(marker,marker+' error_page 401 = @movie_login_redirect;')
+(stage/'layar.conf').write_text(text)
+PY
+ targets=("${auth_files[@]}" "${duta_files[@]}" "$web")
+ targets+=("$app/index.html" "$app/tv.html" "$app/tv.py" "$app/shaka.js" "$app/shaka.sha256")
+ bak=$(mktemp -d /root/movie-menu.XXXXXXXX)
+ echo "Cadangan: $bak"
+ for f in "${targets[@]}"; do if [[ -e $f ]]; then cp -p "$f" "$bak/"; fi; done
+ active=0
+ search_old=0
+ auth_old=0
+ if systemctl is-active --quiet movie-auth.service;then auth_old=1;fi
+ if systemctl is-active --quiet movie-search.socket;then search_old=1;fi
+ if systemctl is-active --quiet movie-duta.timer; then active=1;fi
+ undo_menu(){
+   set +e
+   echo 'Pembaruan menu gagal. Memulihkan berkas sebelumnya.' >&2
+   systemctl stop movie-search.service movie-auth.service
+   systemctl disable movie-auth.service
+   systemctl disable --now movie-search.socket movie-duta.timer
+   for f in "${targets[@]}"; do
+     if [[ -f $bak/${f##*/} ]]; then cp -p "$bak/${f##*/}" "$f"; else rm -f "$f"; fi
+   done
+   systemctl daemon-reload
+   if ((auth_old));then systemctl enable --now movie-auth.service;fi
+   nginx -t && systemctl reload nginx
+   systemctl restart layar-tv.service
+   if ((search_old));then systemctl enable --now movie-search.socket;fi
+   if ((active));then systemctl enable --now movie-duta.timer;fi
+   finish
+ }
+ trap undo_menu EXIT
+ for f in "${targets[@]}"; do install -m 0644 "$stage/${f##*/}" "$f"; done
+ nginx -t
+ systemctl daemon-reload
+ auth_start
+ systemctl reload nginx
+ auth_web_check
+ systemctl restart layar-tv.service
+ check_tv_version || die "Layanan TV belum diperbarui"
+ grep -q 'Movie • Duta' "$app/duta.html"
+ systemctl enable --now movie-duta.timer movie-search.socket
+ systemctl stop movie-search.service
+ curl -fsS --retry 2 --max-time 8 http://127.0.0.1:18097/duta-search | grep -q '"ready": true'
+ trap finish EXIT
+ if systemctl start movie-duta.service; then
+   cat /var/lib/movie-duta/catalog.json | python3 -I -c 'import sys,json;print(len(json.load(sys.stdin)["items"]),"judul Duta")'
+ else
+   echo 'Katalog belum diperbarui. Cek journalctl -u movie-duta.service -n 12 --no-pager'
+ fi
+ echo "Movie: http://$ip:8096/   Private | TV | Duta"
+ exit 0
+fi
+
+if [[ ${1:-install} == update ]]; then
+ [[ -f $app/shaka.js ]] && grep -q "location = /shaka.js" "$web" || die "Jalankan bash movie.sh iptv dahulu"
+ [[ -f $app/duta.html ]] || die "Gunakan bash movie.sh menu dahulu"
+ [[ $existing == 1 && -f "$app/.layar-dlna" && -f "$unit-tv.service" ]] || die 'Versi TV lama belum terpasang. Jalankan tanpa argumen update.'
+ grep -q '127.0.0.1:18096/tv.json' "$web" || die 'Konfigurasi web berbeda. Jalankan instalasi penuh.'
+ bak=$(mktemp -d /root/layar-update.XXXXXXXX)
+ echo "Cadangan: $bak"
+ for n in tv.py tv.html scan.py; do
+   [[ -f $app/$n ]] || die "Berkas lama $n tidak ditemukan"
+   cp -p "$app/$n" "$bak/$n"
+ done
+ restore_tv(){
+   set +e
+   echo "Pembaruan gagal. Memulihkan versi sebelumnya." >&2
+   for n in tv.py tv.html scan.py; do cp -p "$bak/$n" "$app/$n"; done
+   systemctl restart layar-tv.service
+   finish
+ }
+ trap restore_tv EXIT
+ for n in tv.py tv.html scan.py; do
+   install -m 0644 "$stage/$n" "$app/.$n.new"
+   mv -fT "$app/.$n.new" "$app/$n"
+ done
+ systemctl restart layar-tv.service
+ check_tv_version || die 'Layanan TV belum diperbarui'
+ auth_web_check
+ trap finish EXIT
+ systemctl start --no-block layar.service || true
+ echo "Pembaruan berhasil. Buka http://$ip:8096/tv"
+ echo 'Pemeriksaan otomatis berjalan. Hasil: bash /root/movie.sh cek-tv'
+ health
+ exit 0
+fi
+phase="pemeriksaan folder film"
+migrate_movie=0
+default_movie=$movie
+if [[ -s $cfg ]]; then
+ movie=$(python3 -I - "$stage/apply.py" "$cfg" <<'PY'
+import sys,runpy,os
+from pathlib import Path
+p=Path(sys.argv[2]); s=p.stat()
+if s.st_uid or s.st_mode&0o022 or s.st_size>4096:sys.exit("Periksa izin /etc/layar.conf")
+print(runpy.run_path(sys.argv[1])['parse'](p.read_text()))
+PY
+ )
+fi
+if [[ $movie == /mnt/External/Dokumen/Software/GAMES/STB/Media/Movie ]]; then
+ movie=$default_movie
+ migrate_movie=1
+ echo "Memperbarui lokasi bawaan Movie tanpa memindahkan file."
+fi
+echo "Folder film: $movie"
+check_media(){
+ timeout 25 runuser -u www-data -- python3 -IB - "$movie" <<'PY_MEDIA'
+from pathlib import Path
+import os,sys
+p=Path(sys.argv[1])
+if p.resolve()!=p:sys.exit("Symlink tidak diizinkan pada FILM_DIR.")
+if not p.is_dir() or not os.access(p,os.R_OK|os.X_OK):sys.exit(42)
+PY_MEDIA
+}
+if check_media; then
+ echo "Folder film dapat dibaca oleh www-data."
+else
+ rc=$?
+ [[ $rc == 42 ]] || die "Pemeriksaan folder gagal (kode $rc). Periksa FILM_DIR dan mount."
+ echo "PERINGATAN: folder belum tersedia atau tidak terbaca. Web tetap dipasang. Katalog dan DLNA menunggu folder." >&2
+fi
+phase="password Movie"
+auth_prepare
+phase="instalasi paket MiniDLNA"
+if [[ ! -x /usr/sbin/minidlnad ]]; then
+ (( $(df -Pm / | awk 'END{print $4}') > 768 )) || die "Ruang eMMC kurang untuk instalasi"
+ if ! apt-cache show minidlna >/dev/null 2>&1; then
+  (( $(df -Pm / | awk 'END{print $4}') > 1650 )) || die 'Indeks APT perlu diperbarui. Ruang kosong kurang dari 1650 MiB.'
+  apt-get update
+ fi
+ if [[ ! -L /run/systemd/system/minidlna.service ]]; then
+   systemctl mask --runtime minidlna.service
+   mask=1
+ fi
+ DEBIAN_FRONTEND=noninteractive apt-get --no-remove --no-install-recommends -y install minidlna
+ if ((mask)); then systemctl unmask --runtime minidlna.service; mask=0; fi
+ systemctl disable --now minidlna.service
+fi
+id minidlna >/dev/null || die 'Akun paket minidlna belum ada'
+[[ -x /usr/sbin/minidlnad ]] || die 'Paket MiniDLNA belum tersedia'
+phase="pencadangan konfigurasi"
+bak=$(mktemp -d /root/layar-dlna-backup.XXXXXXXX)
+echo "Cadangan: $bak"
+for f in "${all[@]}"; do if [[ -e $f ]]; then cp -a --parents "$f" "$bak/"; fi; done
+was=()
+for n in movie-auth.service movie-search.socket movie-duta.timer layar-tv.service layar.timer layar.path layar-dlna.service; do
+ if systemctl is-active --quiet "$n"; then was+=("$n"); fi
+done
+rollback(){
+ set +e
+ echo 'Pemasangan belum berhasil. Memulihkan konfigurasi Layar.' >&2
+ journalctl -u layar.service -u layar-dlna.service -n 16 --no-pager
+ systemctl stop movie-auth.service movie-search.socket movie-search.service movie-duta.timer movie-duta.service layar-tv.service layar.path layar.timer layar.service layar-dlna.service 2>/dev/null
+ systemctl disable movie-auth.service movie-search.socket movie-duta.timer layar-tv.service layar.timer layar.path 2>/dev/null
+ for f in "${all[@]}"; do
+   if [[ -f $bak$f ]]; then cp -p "$bak$f" "$f"; else rm -f "$f"; fi
+ done
+ if (( ! existing )); then rmdir "$app" 2>/dev/null; fi
+ systemctl daemon-reload
+ nginx -t && systemctl reload nginx
+ for n in "${was[@]}"; do
+   if [[ $n == layar-dlna.service ]]; then systemctl start "$n"; else systemctl enable --now "$n"; fi
+ done
+ if ((existing)); then systemctl restart layar.service; fi
+ finish
+}
+trap rollback EXIT
+phase="pemasangan file Movie"
+systemctl stop movie-search.socket movie-search.service movie-duta.timer movie-duta.service layar-tv.service layar.path layar.timer layar.service layar-dlna.service 2>/dev/null || true
+mkdir -p "$app"
+for f in "${files[@]}"; do install -m 0644 "$stage/${f##*/}" "$f"; done
+if (( migrate_movie )); then
+ python3 -IB - "$cfg" "$movie" <<'PY_MIGRATE'
+from pathlib import Path
+import sys,re
+p=Path(sys.argv[1])
+data,n=re.subn(r'(?m)^[ \t]*FILM_DIR[ \t]*=[^\n]*$', 'FILM_DIR='+sys.argv[2],p.read_text())
+if n!=1:sys.exit('Periksa FILM_DIR di /etc/layar.conf')
+p.write_text(data)
+PY_MIGRATE
+fi
+if [[ ! -s $cfg ]]; then printf '# Folder film untuk Layar dan DLNA\nFILM_DIR=%s\n' "$movie" >"$cfg"; fi
+phase="validasi konfigurasi Nginx"
+python3 -IB "$app/apply.py" --initial
+nginx -t
+systemctl daemon-reload
+phase="login dan proteksi web port 8096"
+auth_start
+systemctl reload nginx
+auth_web_check
+phase="layanan TV dan Duta"
+systemctl enable --now layar.path layar.timer layar-tv.service movie-duta.timer movie-search.socket
+curl -fsS --retry 3 --retry-all-errors --max-time 8 http://127.0.0.1:18097/duta-search | grep -q '"ready": true'
+systemctl start --no-block movie-duta.service
+for i in {1..12}; do
+ if curl -fsS --max-time 2 http://127.0.0.1:18096/tv.json >/dev/null 2>&1; then break; fi
+ sleep 1
+done
+curl -fsS http://127.0.0.1:18096/tv.json >/dev/null || die 'Periksa port 18096 dan journalctl -u layar-tv'
+grep -q "Movie • TV" "$app/tv.html"
+phase="katalog film"
+# DLNA tidak boleh membatalkan web yang sudah lulus seluruh tes autentikasi.
+systemctl restart layar.service
+python3 -IB -c 'import json,sys; d=json.load(open("/run/layar/koleksi.json")); sys.exit(0 if isinstance(d.get("items"),list) else 1)'
+touch "$app/.layar-dlna"
+trap finish EXIT
+echo "Movie siap: http://$ip:8096/ (login terverifikasi)"
+phase="pemeriksaan DLNA"
+if check_media; then
+ ok=0
+ for i in {1..20}; do
+   if systemctl is-active --quiet layar-dlna.service &&
+      curl -fsS --max-time 3 "http://$ip:8200/rootDesc.xml" | grep -F 'Layar STB' >/dev/null; then ok=1;break;fi
+   sleep 1
+ done
+ if (( !ok )); then
+   echo "PERINGATAN: DLNA 8200 belum terverifikasi. Periksa journalctl -u layar-dlna -u layar -n 30. Web 8096 tetap aktif." >&2
+ fi
+else
+ echo "DLNA menunggu folder. Atur FILM_DIR di /etc/layar.conf, lalu jalankan bash movie.sh scan."
+fi
+phase="laporan akhir"
+for i in {1..45}; do
+ if curl -fsS --max-time 2 http://127.0.0.1:18096/tv.json | python3 -I -c 'import sys,json;d=json.load(sys.stdin);a=d["items"];print(len(a),"saluran,",sum(len(x["urls"])>1 for x in a),"dengan cadangan") if a else sys.exit(1)';then break;fi
+ sleep 1
+done
+report
+echo 'Ganti folder bila perlu: nano /etc/layar.conf'
 END_ALL_NEW
 
 # ===== Jalankan pemasang =====
