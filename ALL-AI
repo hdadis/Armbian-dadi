@@ -2726,6 +2726,84 @@ def grant_audio(app, name):
         app.run("usermod", "-a", "-G", "audio", user)
 
 
+def canon_printer(app):
+    """Use the original Canon PPA only for this transaction on Ubuntu."""
+    import json
+    import platform
+    import re
+    import tempfile
+    import urllib.request
+
+    errors = (OSError, ValueError, KeyError, sp.SubprocessError)
+    def models():
+        try:
+            return [s for s in app.capture("lpinfo", "-m").splitlines()
+                    if "G2070" in s.upper()]
+        except errors as exc:
+            print("Peringatan lpinfo:", exc)
+            return []
+
+    def install(pkg, *options):
+        if app.installed(pkg):
+            return True
+        try:
+            if not app.capture("apt-cache", *options, "madison", pkg, optional=True):
+                return False
+            app.run("apt-get", *options, "install", "-y", "--no-remove",
+                    "--no-install-recommends", pkg)
+            return app.installed(pkg)
+        except errors as exc:
+            print("Peringatan driver", pkg, exc)
+            return False
+
+    def download(url):
+        with urllib.request.urlopen(url, timeout=20) as response:
+            return response.read(1024 * 1024)
+
+    found = models()
+    missing = [p for p in ("cnijfilter2", "printer-driver-cnijfilter-mg4200")
+               if not (p == "cnijfilter2" and found) and not install(p)]
+    try:
+        os_info = platform.freedesktop_os_release()
+        suite = os_info.get("UBUNTU_CODENAME") or os_info.get("VERSION_CODENAME", "")
+        if missing and os_info.get("ID") == "ubuntu" and re.fullmatch("[a-z]+", suite):
+            arch = app.capture("dpkg", "--print-architecture")
+            app.need(re.fullmatch("[a-z0-9-]+", arch), "Arsitektur tidak valid")
+            base = "https://ppa.launchpadcontent.net/thierry-f/fork-michael-gruz/ubuntu"
+            meta = json.loads(download("https://api.launchpad.net/1.0/~thierry-f/+archive/ubuntu/fork-michael-gruz"))
+            key = meta["signing_key_fingerprint"]
+            app.need(isinstance(key, str) and re.fullmatch("[A-F0-9]{40}", key),
+                     "Fingerprint PPA tidak valid")
+            with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="canon-") as tmp:
+                root = Path(tmp)
+                pub = root / "canon.asc"
+                pub.write_bytes(download("https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x" + key))
+                source = root / "canon.list"
+                source.write_text(f"deb [arch={arch} signed-by={pub},{key}] {base} {suite} main\n")
+                pub.chmod(0o644)
+                source.chmod(0o644)
+                root.chmod(0o755)
+                opts = ("-o", "Dir::Etc::sourcelist=" + str(source),
+                        "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=false")
+                app.run("apt-get", *opts, "-o", "APT::Update::Error-Mode=any", "update")
+                parts = root / "parts"
+                parts.mkdir(mode=0o755)
+                for pattern in ("*.list", "*.sources"):
+                    for file in Path("/etc/apt/sources.list.d").glob(pattern):
+                        (parts / file.name).symlink_to(file)
+                (parts / "all-ai-canon-temp.list").symlink_to(source)
+                missing = [p for p in missing if not install(p, "-o", "Dir::Etc::sourceparts=" + str(parts))]
+    except errors + (AttributeError, TypeError) as exc:
+        print("Peringatan PPA Canon:", exc)
+    for pkg in missing:
+        print("Peringatan paket belum terpasang:", pkg)
+    result = models()
+    if result:
+        print("CUPS G2070:", *result, sep="\n")
+    else:
+        print("PERINGATAN: Canon G2070 belum terverifikasi di CUPS. Periksa lpinfo -m dan apt-cache policy cnijfilter2.")
+
+
 def cups_lan(app, path=Path("/etc/cups/cupsd.conf")):
     """Use CUPS's own local-network policy, never --remote-any."""
     ensure(app, "cups")
@@ -2859,6 +2937,7 @@ def stage(app, args, name, folder):
         if getattr(args, "secrets", {}).get("printer"):
             app.credentials.set_cups(app, args.user, args.secrets.pop("printer"))
         cups_lan(app)
+        canon_printer(app)
         if getattr(args, "lpadmin", False):
             grant_lpadmin(app, args.user)
         ensure(app, "avahi-daemon")
