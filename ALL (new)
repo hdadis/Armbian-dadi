@@ -127,13 +127,13 @@ PRIOR_SHA256 = {
 }
 
 PACKAGES = {
-    "base": "curl ca-certificates wget python3 python3-venv alsa-utils moc ffmpeg",
+    "base": "curl ca-certificates wget python3 python3-venv ffmpeg",
     "drive": "util-linux ntfs-3g udev kmod",
     "unbound": "unbound dnsutils ca-certificates",
     "adguard": "python3-yaml python3-bcrypt ca-certificates dnsutils nginx curl",
     "samba": "samba smbclient",
-    "moc": "moc gstreamer1.0-libav gstreamer1.0-plugins-ugly moc-ffmpeg-plugin alsa-utils libasound2-plugins rubberband-ladspa pulseaudio-utils ffmpeg",
-    "printer": "libpam-pwdfile pamtester python3-bcrypt cups cups-client ca-certificates sane-utils avahi-daemon p910nd",
+    "moc": "moc moc-ffmpeg-plugin alsa-utils rubberband-ladspa",
+    "printer": "libpam-pwdfile pamtester python3-bcrypt cups cups-client ca-certificates sane-utils avahi-daemon",
     "nginx": "nginx",
     "telegram": "python3 ca-certificates hostname libnss-systemd arp-scan python3-yaml",
     "cloudflared": "cloudflared",
@@ -228,8 +228,9 @@ def audit():
         "systemctl",
         "apt-get",
         "dpkg-query",
-        "pactl",
-        "wpctl",
+        "aplay",
+        "amixer",
+        "scanimage",
         "mocp",
         "cloudflared",
         "tailscale",
@@ -1039,6 +1040,7 @@ def modules(plan, args, names, busy):
                 "6ef14025375a173b9c40b774742f5767193b9ec6a9c46f1abb4e18580f71d592",
                 "f884deea488713288d24d15fd9d1285262a8e2c7940343bdb33cff3a532dd040",
                 "065de60fe6fd3b0492083aee5e3b35fc25556dc4fd79f0bdd82123df169b480a",
+                "5c57dd9c242132d18aef195db09ac2d7fb83f4ea118c66e4a405a856e9fb408d",
             ),
         )
         if not os.path.lexists("/usr/local/bin/mocp"):
@@ -1353,14 +1355,6 @@ def apt_requirements(names, sshfs=False):
             wanted.append("exfat-fuse")
     if sshfs:
         wanted.extend(["sshfs", "openssh-client"])
-    if "moc" in names:
-        if installed("pulseaudio"):
-            if not installed("pipewire-pulse"):
-                wanted.append("pulseaudio-module-bluetooth")
-        else:
-            wanted.extend(["libspa-0.2-bluetooth"])
-            if not installed("pipewire-pulse"):
-                wanted.extend(["pipewire", "pipewire-pulse", "wireplumber"])
     return wanted
 
 
@@ -1915,7 +1909,7 @@ def main():
         help="Pusat kredensial lokal, dapat disertai --dry-run",
     )
     cli.add_argument("--webroot", default="/var/www/website")
-    cli.add_argument("--jetdirect", action="store_true")
+    cli.add_argument("--jetdirect", action="store_true", help="Opsional, pasang p910nd untuk akses RAW port 9100")
     cli.add_argument(
         "--lpadmin",
         action="store_true",
@@ -1937,6 +1931,13 @@ def main():
         help="Tambahkan pengecualian domain asli ke AdGuard",
     )
     args = cli.parse_args()
+    # One package plan for preview, APT simulation and installation.
+    if args.jetdirect:
+        PACKAGES["printer"] += " p910nd"
+    # Compatibility clients only for an existing audio server.
+    if "moc" in args.modules or (args.install and not args.modules):
+        if installed("pulseaudio") or installed("pipewire-pulse"):
+            PACKAGES["moc"] += " pulseaudio-utils libasound2-plugins"
     if args.ariang_link:
         need(sys.argv[1:] == ["--ariang-link"], "Gunakan --ariang-link sendiri")
         need(os.geteuid() == 0, "Gunakan sudo")
@@ -3134,22 +3135,107 @@ def grant_audio(app, name):
         app.run("usermod", "-a", "-G", "audio", user)
 
 
-def canon_printer(app):
-    """Use the original Canon PPA only for this transaction on Ubuntu."""
-    import json
-    import platform
-    import re
-    import tempfile
-    import urllib.request
+# Pass filters only to the Canon transaction, never to system-wide dpkg.
+CANON_OPTIONS = (
+    "-o", "Dpkg::Options::=--path-exclude=/usr/share/ppd/canon*.ppd",
+    "-o", "Dpkg::Options::=--path-include=/usr/share/ppd/canong2070.ppd",
+    "-o", "Dpkg::Options::=--path-exclude=/usr/share/doc/cnijfilter2/lproptions-*",
+    "-o", "Dpkg::Options::=--path-include=/usr/share/doc/cnijfilter2/lproptions-g2070-*",
+)
 
-    errors = (OSError, ValueError, KeyError, sp.SubprocessError)
+
+def clean_canon_links(app):
+    # cnijfilter2 postinst creates model links even for excluded PPDs.
+    # Only remove dangling links matching this package's own manifest.
+    models = Path("/usr/share/cups/model")
+    if models.resolve() != models or not models.is_dir():
+        return
+    manifest = app.capture("dpkg-query", "--control-show", "cnijfilter2", "md5sums", optional=True)
+    for name in re.findall(r"(?m)^[0-9a-f]{32} +usr/share/ppd/(canon[a-z0-9]+[.]ppd)$", manifest):
+        if name == "canong2070.ppd":
+            continue
+        link = models / name
+        target = Path("/usr/share/ppd") / name
+        if link.is_symlink() and link.readlink() == target and not os.path.lexists(target):
+            link.unlink()
+
+
+def check_g2070_scanner(app):
+    # Keep shared SANE libraries intact. A printer PPD does not prove scanning works.
+    for device in Path("/sys/bus/usb/devices").glob("*/idVendor"):
+        try:
+            if (device.read_text().strip().lower() == "04a9" and
+                    device.with_name("idProduct").read_text().strip().lower() == "18f5"):
+                break
+        except OSError:
+            continue
+    else:
+        print("Scanner G2070 belum terdeteksi di USB. Periksa scanimage -L saat terhubung.")
+        return
+
+    def detected():
+        try:
+            devices = app.capture("scanimage", "-L", optional=True)
+        except sp.TimeoutExpired:
+            raise Pending("CUPS siap. Waktu deteksi scanner habis, periksa scanimage -L.") from None
+        return re.search(r"(?i)(?<![a-z0-9])G2070(?![a-z0-9])|04a9[:_-]?18f5", devices)
+
+    if not detected():
+        # Jammy's old PIXMA backend predates this USB ID. Never add a second
+        # scanner backend on a working installation or on an unplugged STB.
+        version = app.capture("dpkg-query", "-W", "-f=${Version}", "libsane1", optional=True)
+        if (not version.startswith("1.1.1-") or app.installed("scangearmp2")
+                or not Path("/etc/os-release").is_file()):
+            raise Pending("CUPS siap. Periksa scanimage -L dan backend PIXMA untuk G2070.")
+        import platform
+        info = platform.freedesktop_os_release()
+        if (info.get("UBUNTU_CODENAME") or info.get("VERSION_CODENAME")) != "jammy":
+            raise Pending("CUPS siap. Periksa scanimage -L dan backend PIXMA untuk G2070.")
+        print("SANE lama belum mengenali G2070 USB. Mencoba driver Canon ScanGear.")
+        canon_package(app, "scangearmp2")
+        if not app.installed("scangearmp2"):
+            raise Pending("CUPS siap. ScanGear untuk G2070 belum terpasang.")
+        # Use the scanner group's normal SANE ACL instead of global USB write access.
+        plan = app.Plan()
+        plan.managed("/etc/udev/rules.d/65-all-ai-g2070.rules",
+                     b'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04a9", '
+                     b'ATTR{idProduct}=="18f5", ENV{libsane_matched}="yes"\n')
+        plan.commit()
+        app.run("udevadm", "control", "--reload-rules")
+        app.run("udevadm", "trigger", "--action=change", "--subsystem-match=usb",
+                "--attr-match=idVendor=04a9", "--attr-match=idProduct=18f5")
+        app.run("udevadm", "settle", "--timeout=10")
+        if not detected():
+            raise Pending("CUPS siap. Sambungkan ulang G2070 dan periksa scanimage -L.")
+    print("Scanner G2070 terdeteksi oleh SANE.")
+
+
+def canon_printer(app):
     def models():
         try:
             return [s for s in app.capture("lpinfo", "-m").splitlines()
-                    if re.search(r"\bCanon\s+(?:PIXMA\s+)?G2070\b", s, re.I)]
-        except errors as exc:
+                    if re.search(r"\bCanon\s+(?:PIXMA\s+)?G2070\b.*\bVer\.\s*6\.60\b", s, re.I)]
+        except (OSError, ValueError, sp.SubprocessError) as exc:
             print("Peringatan lpinfo:", exc)
             return []
+
+    found = models()
+    if not found:
+        canon_package(app, "cnijfilter2")
+        found = models()
+    verify_canon(found)
+
+
+def canon_package(app, pkg):
+    """Use the original Canon PPA only for this transaction on Ubuntu."""
+    import platform
+    import urllib.request
+
+    errors = (OSError, ValueError, KeyError, sp.SubprocessError)
+    filters = {
+        "cnijfilter2": CANON_OPTIONS,
+        "scangearmp2": ("-o", "Dpkg::Options::=--path-exclude=/etc/udev/rules.d/80-canon_mfp2.rules"),
+    }[pkg]
 
     def install(pkg, *options):
         if app.installed(pkg):
@@ -3157,8 +3243,10 @@ def canon_printer(app):
         try:
             if not app.capture("apt-cache", *options, "madison", pkg, optional=True):
                 return False
-            app.run("apt-get", *options, "install", "-y", "--no-remove",
+            app.run("apt-get", *options, *filters, "install", "-y", "--no-remove",
                     "--no-install-recommends", pkg)
+            if pkg == "cnijfilter2":
+                clean_canon_links(app)
             return app.installed(pkg)
         except errors as exc:
             print("Peringatan driver", pkg, exc)
@@ -3169,12 +3257,8 @@ def canon_printer(app):
             return response.read(1024 * 1024)
 
     fallback = False
-    found = models()
-    if found:
-        return verify_canon(found)
-    pkg = "cnijfilter2"
     if install(pkg):
-        return verify_canon(models())
+        return
     try:
         os_info = platform.freedesktop_os_release()
         suite = os_info.get("UBUNTU_CODENAME") or os_info.get("VERSION_CODENAME", "")
@@ -3209,7 +3293,7 @@ def canon_printer(app):
                 install(pkg, "-o", "Dir::Etc::sourceparts=" + str(parts))
     except errors + (AttributeError, TypeError) as exc:
         print("Peringatan PPA Canon:", exc)
-    if fallback and not app.installed(pkg):
+    if fallback and pkg == "cnijfilter2" and not app.installed(pkg):
         import hashlib
 
         # Exact Noble ARM64 build verified against the signed PPA index.
@@ -3226,16 +3310,16 @@ def canon_printer(app):
                 deb.write_bytes(data)
                 deb.chmod(0o644)
                 root.chmod(0o755)
-                app.run("apt-get", "install", "-y", "--no-remove",
+                app.run("apt-get", *CANON_OPTIONS, "install", "-y", "--no-remove",
                         "--no-install-recommends", str(deb))
+                clean_canon_links(app)
         except errors as exc:
             print("Peringatan unduhan langsung Canon:", exc)
-    verify_canon(models())
 
 
 def verify_canon(result):
     if not result:
-        raise Pending("Canon G2070 belum terdaftar di CUPS. Periksa lpinfo -m dan apt-cache policy cnijfilter2.")
+        raise Pending("Canon G2070 Ver.6.60 belum terdaftar di CUPS. Periksa lpinfo -m dan apt-cache policy cnijfilter2.")
     print("CUPS G2070:", *result, sep="\n")
 
 
@@ -3398,8 +3482,14 @@ def stage(app, args, name, folder):
             ensure(app, "nmbd")
     if name == "moc":
         grant_audio(app, args.user)
+        usb = [p.parent.name for p in Path("/proc/asound").glob("card*/stream0")
+               if any(p.parent.glob("pcm*p"))]
+        if usb:
+            print("ALSA USB playback:", ", ".join(usb))
+        else:
+            print("Belum ada output USB. Sambungkan kartu dan periksa aplay -l sebelum memutar.")
         print(
-            "Masuk ulang setelah perubahan grup audio. Tutup server MOC lama dengan Q, lalu jalankan mocp. Output USB diprioritaskan."
+            "Masuk ulang setelah perubahan grup audio. Tutup server MOC lama dengan Q, lalu jalankan mocp. Output khusus USB."
         )
     if name == "printer":
         if getattr(args, "secrets", {}).get("printer"):
@@ -3414,6 +3504,7 @@ def stage(app, args, name, folder):
             ensure(app, "p910nd", bool(tx))
         print("Uji perangkat dengan lpstat -t dan scanimage -L")
         canon_printer(app)
+        check_g2070_scanner(app)
     if name == "telegram":
         try:
             switch_bot(app, bool(tx), getattr(args, "switch_bot", False))
@@ -3442,6 +3533,8 @@ def stage(app, args, name, folder):
 
 def install(app, options):
     names = select(options.modules)
+    if getattr(options, "jetdirect", False):
+        app.need("printer" in names, "--jetdirect perlu printer")
     if getattr(options, "lpadmin", False):
         app.need(
             "printer" in names and options.user, "--lpadmin perlu printer dan --user"
@@ -3526,7 +3619,7 @@ def install(app, options):
             addr, net = movie_target(app, args)
             print(f"Movie http://{addr}:8096/ | LAN {net}. MiniDLNA dipasang terpisah saat aktivasi.")
         if "printer" in names:
-            print("Canon G2070: periksa model CUPS saat aktivasi. Driver tambahan cnijfilter2 di luar estimasi APT.")
+            print("Canon G2070 Ver.6.60 | PPD khusus cnijfilter2 dan pemindai SANE. Driver Canon di luar estimasi APT.")
         app.audit()
         if "drive" in names:
             raw = app.drives.CONFIG.read_text() if app.drives.CONFIG.is_file() else ""
@@ -7147,18 +7240,18 @@ for id in /proc/asound/card*/id; do
     [[ $name =~ ^[a-zA-Z0-9_-]+$ ]] || continue
     for pcm in "$base"/pcm*p; do
         [[ -d $pcm && $pcm =~ /pcm([0-9]+)p$ ]] || continue
-        card=$name device=${BASH_REMATCH[1]}
+        if [[ -z $card || $name == Device ]]; then
+            card=$name device=${BASH_REMATCH[1]}
+        fi
         break
     done
     [[ $card != Device ]] || break
 done
 
-if (( EUID != 0 )) && command -v pactl >/dev/null; then
+if (( EUID != 0 )) && [[ -S ${XDG_RUNTIME_DIR:-/run/user/$EUID}/pulse/native ]] &&
+   command -v pactl >/dev/null; then
     sinks=$(timeout 3 pactl list short sinks 2>/dev/null || :)
     sink=$(awk 'tolower($2) ~ /^alsa_output[.]usb-/ && $2 !~ /432/ {print $2; exit}' <<<"$sinks")
-    if [[ -z $sink && -z $card ]]; then
-        sink=$(timeout 3 pactl get-default-sink 2>/dev/null || :)
-    fi
 fi
 export ALSA_CONFIG_PATH=/usr/local/share/all-ai/alsa.conf
 unset AI_USB_ID AI_PCM
@@ -7177,7 +7270,7 @@ elif [[ -n $card ]]; then
         fi
     done
 else
-    echo "Output USB atau sesi audio tidak tersedia. Periksa aplay -l." >&2
+    echo "Output audio USB tidak ditemukan. Periksa sambungan, snd-usb-audio dan aplay -l." >&2
     exit 1
 fi
 exec /usr/bin/mocp -M "$dir" -O SoundDriver=ALSA -O ALSADevice=ai432 \
