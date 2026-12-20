@@ -83,6 +83,7 @@ import localdns
 import apt_policy
 import drives
 import adguard_filters
+import stb_dns
 import storage_policy
 
 sys.path.pop(0)
