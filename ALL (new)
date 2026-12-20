@@ -1233,6 +1233,8 @@ LoadCredential=owner:/etc/all-ai/owner""",
                 digest(capacity.SMALL.downloader(template)),
                 digest(legacy),
                 digest(capacity.SMALL.downloader(legacy)),
+                "96ce4983f2e9609565ab659414bd6dbe4ffdd60c1d8dd2d08c3bb3f123efe3a6",
+                "1451411e2cd521fbc1ede024c2857aa169293242da5acf1ea60dc9fc8f5e014d",
                 digest(local_patch),
                 digest(capacity.SMALL.downloader(local_patch)),
                 "57cf3e31e4a8fb660a79f9fdce61700c9bb07e00a28efb5e2a9c30eb042380b8",
@@ -7136,8 +7138,8 @@ flock -n 9 || { echo "Unduhan manual lain masih aktif"; exit 1; }
 case "$1" in
     file) exec aria2c --no-conf "${aria_limits[@]}" --dir=. --allow-overwrite=false -- "$2" ;;
     video) args=() ;;
-    mp3) args=(-x --audio-format mp3) ;;
-    m4a) args=(-f "bestaudio[ext=m4a]/bestaudio") ;;
+    mp3) args=(-o "%(title)s [%(id)s] - MP3.%(ext)s" -x --audio-format mp3) ;;
+    m4a) args=(-o "%(title)s [%(id)s] - M4A.%(ext)s" -x --audio-format m4a -f "bestaudio[ext=m4a]/bestaudio/best") ;;
     *) exit 2 ;;
 esac
 exec nice -n 10 /usr/local/bin/yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
