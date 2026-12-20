@@ -2125,7 +2125,7 @@ if __name__ == "__main__":
             "Gagal:",
             (
                 exc
-                if isinstance(exc, (OSError, ValueError, sp.CalledProcessError))
+                if isinstance(exc, (OSError, ValueError, sp.CalledProcessError, ModuleNotFoundError))
                 else type(exc).__name__
             ),
             file=sys.stderr,
@@ -2155,7 +2155,8 @@ def run(*args,timeout=30):
                      text=True,errors="replace",timeout=timeout)
     if p.returncode:
         if args[0]=="unbound-checkconf": print(p.stderr.strip()[:450])
-        raise ValueError("Gagal menjalankan "+" ".join(args[:3]))
+        raise ValueError(f"{args[0]} gagal (kode {p.returncode}): " +
+                         (p.stderr.strip()[-400:] if args[0] == "apt-get" else " ".join(args[:3])))
     return p.stdout.strip()
 
 def secure(p):
@@ -2318,11 +2319,14 @@ def conflict(mac,ip,current):
     require(not any(a.get("local")==ip for row in json.loads(run("ip","-j","-4","addr","show"))
                     if row["ifname"]!="eth0" for a in row["addr_info"]),"IP sudah dipakai antarmuka lain.")
     if not shutil.which("arping"):
+        print("[DNS-STB] Memperbarui indeks APT", flush=True)
         run("apt-get","-o","APT::Update::Error-Mode=any","update",timeout=600)
+        print("[DNS-STB] Memasang iputils-arping", flush=True)
         run("apt-get","install","--no-remove","--no-install-recommends","-y","iputils-arping",timeout=300)
     require(run("dpkg-query","-W","-f=${Status}","iputils-arping").endswith("ok installed"),
             "Perlu iputils-arping untuk pemeriksaan konflik.")
     try:
+        print("[DNS-STB] Memeriksa konflik IP", flush=True)
         run("arping","-D","-I","eth0","-c","3","-w","5",ip)
     except (ValueError,subprocess.TimeoutExpired) as exc:
         raise ValueError("IP "+ip+" terpakai atau pemeriksaan ARP gagal. Jaringan tidak diubah.") from exc
@@ -2395,6 +2399,7 @@ def prepare(app,options):
     conflict(mac,ip,current)
     require(profile()==uuid and inspect_lan()==active and MACFILE.read_text().strip().upper()==current,
             "Jaringan berubah selama pemeriksaan konflik.")
+    print("[DNS-STB] Tidak terdeteksi konflik IP", flush=True)
     if active!=ip or current!=mac:
         require(not app.AGH.exists() or active==ip,
                 "AdGuard sudah terpasang pada jaringan lama. Migrasi IP layanan perlu ditinjau.")
@@ -2450,6 +2455,9 @@ cat > "$work/AI.d/deploy.py" <<'END_ALL_NEW'
 
 from contextlib import nullcontext
 import staged
+import threading
+import termios
+from contextlib import contextmanager
 import ipaddress
 import json
 import os
@@ -2626,10 +2634,41 @@ def lan(app, preferred=None):
     return "127.0.0.1", None
 
 
+@contextmanager
+def progress(label, totals=None, name=None):
+    print("[INFO]", label, flush=True)
+    start = time.monotonic()
+    stop = threading.Event()
+
+    def report():
+        while not stop.wait(15):
+            try:
+                if sys.stdin.isatty() and not (termios.tcgetattr(0)[3] & termios.ECHO):
+                    continue
+                print(f"[AKTIF] {label} | {time.monotonic()-start:.0f} detik", flush=True)
+            except (OSError, termios.error):
+                return
+
+    worker = threading.Thread(target=report, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+        elapsed = time.monotonic() - start
+        if totals is not None:
+            totals[name] = totals.get(name, 0) + elapsed
+            print(f"[DURASI] {label} | {elapsed:.1f} detik", flush=True)
+
+
 def summary(app, args, results):
     print("\nHasil per modul")
     for name, value in results.items():
-        print(name, value)
+        print(f"{name} | {value} | {args.durations.get(name, 0):.1f} detik")
+    ok = sum(v == "selesai" for v in results.values())
+    failed = sum(v.startswith("gagal") for v in results.values())
+    print(f"Berhasil {ok} | Gagal {failed} | Ditunda/dilewati {len(results)-ok-failed}")
     retry = [name for name, result in results.items() if result != "selesai"]
     if retry:
         print("Lanjutkan setelah memperbaiki penyebab: bash 'ALL (new)' --install", *retry)
@@ -3453,7 +3492,10 @@ def install(app, options):
         }
         print("Profil tidak aman atau tidak terbaca, modul terkait ditunda")
     import stb_dns
-    stb = stb_dns.prepare(app, options) if "adguard" in names else None
+    stb = None
+    if "adguard" in names:
+        with progress("DNS-STB | Memeriksa profil dan jaringan eth0"):
+            stb = stb_dns.prepare(app, options)
     lan_ip, subnet = lan(app, stb[1] if stb else cfg.get("bind"))
     bind = options.bind or lan_ip
     args = SimpleNamespace(
@@ -3476,6 +3518,7 @@ def install(app, options):
             "schedule_error": None,
         }
     )
+    args.durations = {}
     args.stb = stb
     print("IP LAN", lan_ip, "bind", bind)
     if options.dry_run:
@@ -3527,7 +3570,8 @@ def install(app, options):
         if low_ram:
             app.capacity.TEST_LOW_RAM = True
             print("MODE UJI: jangan mulai rekaman, awasi RAM/swap dan ruang eMMC.")
-        app.run("/bin/bash", str(Path(__file__).with_name("preflight.sh")))
+        with progress("Memeriksa prasyarat sistem"):
+            app.run("/bin/bash", str(Path(__file__).with_name("preflight.sh")))
         run_install(app, options, args, names, results)
     except KeyboardInterrupt:
         for name in names:
@@ -3546,6 +3590,8 @@ def install(app, options):
         if low_ram:
             app.capacity.TEST_LOW_RAM = False
         args.secrets.clear()
+        for name in names:
+            results.setdefault(name, "ditunda: belum dijalankan")
         summary(app, args, results)
     app.ariang_link.after_install(app, results)
     if results and any(v.startswith("ditunda") for v in results.values()) and not any(
@@ -3666,40 +3712,41 @@ def _install_batch(app, options, args, names, results, pause):
         set(app.VENDORS) | set(ARCHIVES) | {"shinobi", "base"}
     )) and not shutil.which("curl")
     index_names = selected | ({"base"} if need_curl else set())
-    apt_work = app.apt_update_if_needed(index_names, bool(options.sshfs))
-    if need_curl:
-        app.apt({"base"}, True, app.listeners(), automatic=True)
-    for name in sorted(set(names) & set(app.VENDORS)):
-        if name in args.blocked or app.installed(name):
-            continue
-        if name == "cloudflared" and Path("/usr/local/bin/cloudflared").exists():
-            continue
-        policy = app.capture("apt-cache", "policy", name, optional=True)
-        if "Candidate:" not in policy or "Candidate: (none)" in policy:
-            try:
-                plan = app.Plan()
-                app.sources(plan, {name}, True)
-                plan.commit()
-                apt_work = True
-            except (ValueError, OSError, sp.SubprocessError) as exc:
-                args.blocked[name] = f"Sumber vendor belum siap: {exc}"
-    # Include Tailscale in the capacity calculation only (apt-get -s).
-    selected = set(names) - args.blocked.keys()
-    if selected:
-        try:
-            app.preflight(selected.copy(), bool(options.sshfs))
-        except (ValueError, sp.SubprocessError):
-            # A port or package conflict in one module must not hide unrelated results.
-            for name in sorted(selected):
+    with progress("Memeriksa indeks APT, repositori dan paket"):
+        apt_work = app.apt_update_if_needed(index_names, bool(options.sshfs))
+        if need_curl:
+            app.apt({"base"}, True, app.listeners(), automatic=True)
+        for name in sorted(set(names) & set(app.VENDORS)):
+            if name in args.blocked or app.installed(name):
+                continue
+            if name == "cloudflared" and Path("/usr/local/bin/cloudflared").exists():
+                continue
+            policy = app.capture("apt-cache", "policy", name, optional=True)
+            if "Candidate:" not in policy or "Candidate: (none)" in policy:
                 try:
-                    app.preflight({name}, bool(options.sshfs and name == "downloader"))
-                except (ValueError, sp.SubprocessError) as exc:
-                    args.blocked[name] = str(exc)
-            remaining = selected - args.blocked.keys()
-            if remaining:
-                app.preflight(
-                    remaining, bool(options.sshfs and "downloader" in remaining)
-                )
+                    plan = app.Plan()
+                    app.sources(plan, {name}, True)
+                    plan.commit()
+                    apt_work = True
+                except (ValueError, OSError, sp.SubprocessError) as exc:
+                    args.blocked[name] = f"Sumber vendor belum siap: {exc}"
+        # Include Tailscale in the capacity calculation only (apt-get -s).
+        selected = set(names) - args.blocked.keys()
+        if selected:
+            try:
+                app.preflight(selected.copy(), bool(options.sshfs))
+            except (ValueError, sp.SubprocessError):
+                # A port or package conflict in one module must not hide unrelated results.
+                for name in sorted(selected):
+                    try:
+                        app.preflight({name}, bool(options.sshfs and name == "downloader"))
+                    except (ValueError, sp.SubprocessError) as exc:
+                        args.blocked[name] = str(exc)
+                remaining = selected - args.blocked.keys()
+                if remaining:
+                    app.preflight(
+                        remaining, bool(options.sshfs and "downloader" in remaining)
+                    )
     if "linux" in args.secrets:
         account_names = {"samba", "printer", "downloader", "moc"}
         if (set(names) - args.blocked.keys()) & account_names:
@@ -3722,71 +3769,72 @@ def _install_batch(app, options, args, names, results, pause):
             for name in batch:
                 if phase == "aktivasi" and results.get(name) != "siap":
                     continue
-                print("\n==", name, "==", flush=True)
-                try:
-                    if phase != "paket" and name == "adguard" and results.get("unbound") != "selesai":
-                        raise Pending("selesaikan Unbound dan tes DNS 5335 dahulu")
-                    # Package scripts can start tailscaled before stage_tailscale runs.
-                    if (
-                        name == "tailscale"
-                        and "shinobi" in names
-                        and not getattr(args, "independent_tailscale", False)
-                        and results.get("shinobi") != "selesai"
-                    ):
-                        raise Pending("Shinobi belum selesai. Jalankan bash ALL-AI --install tailscale secara terpisah.")
-                    if name in args.blocked:
-                        raise Pending(args.blocked[name])
-                    verified_storage(app, args, name)
-                    if name == "shinobi":
-                        pause.begin()
-                    if (
-                        name == "cloudflared"
-                        and Path("/usr/local/bin/cloudflared").exists()
-                        and not app.installed(name)
-                    ):
-                        app.capture("cloudflared", "--version")
-                        raise Pending("binary manual dipertahankan")
-                    if phase != "aktivasi":
-                        with staged.hold(app, name) if deferred else nullcontext() as held:
-                            if deferred and name == "samba":
-                                args.new_nmbd = "nmbd" in held
-                            app.apt(
-                                {name},
-                                True,
-                                app.listeners(),
-                                sshfs=bool(name == "downloader" and options.sshfs),
-                                automatic=True,
+                label = f"[{names.index(name)+1:02d}/{len(names):02d}] {name} | {phase}"
+                with progress(label, args.durations, name):
+                    try:
+                        if phase != "paket" and name == "adguard" and results.get("unbound") != "selesai":
+                            raise Pending("selesaikan Unbound dan tes DNS 5335 dahulu")
+                        # Package scripts can start tailscaled before stage_tailscale runs.
+                        if (
+                            name == "tailscale"
+                            and "shinobi" in names
+                            and not getattr(args, "independent_tailscale", False)
+                            and results.get("shinobi") != "selesai"
+                        ):
+                            raise Pending("Shinobi belum selesai. Jalankan bash ALL-AI --install tailscale secara terpisah.")
+                        if name in args.blocked:
+                            raise Pending(args.blocked[name])
+                        verified_storage(app, args, name)
+                        if name == "shinobi":
+                            pause.begin()
+                        if (
+                            name == "cloudflared"
+                            and Path("/usr/local/bin/cloudflared").exists()
+                            and not app.installed(name)
+                        ):
+                            app.capture("cloudflared", "--version")
+                            raise Pending("binary manual dipertahankan")
+                        if phase != "aktivasi":
+                            with staged.hold(app, name) if deferred else nullcontext() as held:
+                                if deferred and name == "samba":
+                                    args.new_nmbd = "nmbd" in held
+                                app.apt(
+                                    {name},
+                                    True,
+                                    app.listeners(),
+                                    sshfs=bool(name == "downloader" and options.sshfs),
+                                    automatic=True,
+                                )
+                        if phase == "paket" and name not in early:
+                            app.prepare_assets(args, name, Path(temp))
+                            results[name] = "siap"
+                            print(name, "siap, aktivasi di akhir")
+                            if full:
+                                app.save_progress(names, results)
+                            continue
+                        if name == "movie" and results.get("nginx") != "selesai":
+                            raise Pending("Nginx belum siap. Ulangi --install movie.")
+                        changed = stage(app, args, name, Path(temp))
+                        if name in GROUPS:
+                            dirty = dirty or changed
+                        results[name] = "selesai"
+                    except Pending as exc:
+                        results[name] = "ditunda: " + str(exc)
+                    except ValueError as exc:
+                        state = "ditunda" if str(exc).startswith(("Tunda tahap ini.", "HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
+                        results[name] = state + ": " + str(exc)
+                    except Exception as exc:
+                        results[name] = "gagal: " + (
+                            str(exc)
+                            if isinstance(
+                                exc,
+                                (ValueError, OSError, sp.CalledProcessError, sp.TimeoutExpired, ModuleNotFoundError),
                             )
-                    if phase == "paket" and name not in early:
-                        app.prepare_assets(args, name, Path(temp))
-                        results[name] = "siap"
-                        print(name, "siap, aktivasi di akhir")
-                        if full:
-                            app.save_progress(names, results)
-                        continue
-                    if name == "movie" and results.get("nginx") != "selesai":
-                        raise Pending("Nginx belum siap. Ulangi --install movie.")
-                    changed = stage(app, args, name, Path(temp))
-                    if name in GROUPS:
-                        dirty = dirty or changed
-                    results[name] = "selesai"
-                except Pending as exc:
-                    results[name] = "ditunda: " + str(exc)
-                except ValueError as exc:
-                    state = "ditunda" if str(exc).startswith(("Tunda tahap ini.", "HDD belum", "NTFS dirty", "Ruang", "RAM ")) else "gagal"
-                    results[name] = state + ": " + str(exc)
-                except Exception as exc:
-                    results[name] = "gagal: " + (
-                        str(exc)
-                        if isinstance(
-                            exc,
-                            (ValueError, OSError, sp.CalledProcessError, sp.TimeoutExpired),
+                            else type(exc).__name__
                         )
-                        else type(exc).__name__
-                    )
-                finally:
-                    if name == "shinobi":
-                        pause.restore()
+                    finally:
+                        if name == "shinobi":
+                            pause.restore()
                 args.secrets.pop(name, None)
                 print(name, results[name])
                 if full:
@@ -10959,9 +11007,9 @@ def digest(password, salt):
 def set_password():
     if os.geteuid() != 0 or not sys.stdin.isatty():
         sys.exit('Atur password sebagai root melalui terminal interaktif.')
-    p = getpass.getpass('Password Movie (minimal 8 karakter): ')
-    if len(p) < 8 or len(p.encode()) > 512:
-        sys.exit('Gunakan 8 karakter atau lebih, maksimal 512 byte.')
+    p = getpass.getpass('Password Movie (minimal 3 karakter): ')
+    if len(p) < 3 or len(p.encode()) > 512:
+        sys.exit('Gunakan 3 karakter atau lebih, maksimal 512 byte.')
     if p != getpass.getpass('Ulangi password Movie: '):
         sys.exit('Password tidak sama.')
     salt = secrets.token_bytes(32)
