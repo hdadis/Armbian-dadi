@@ -15,6 +15,7 @@ yes | bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dad
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Fix%20DNS)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Samba2)"
 yes | bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/MOCP%20Original)" -y
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/Fix-Mocp)" -y
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/432%20Hz)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/432%20Hz%20-%201)"
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs/heads/main/Printer)"
