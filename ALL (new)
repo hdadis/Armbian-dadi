@@ -1368,11 +1368,102 @@ def apt_needs_index(names, sshfs=False):
     return any(not installed(p) for p in apt_requirements(names, sshfs))
 
 
+ARMBIAN_SOURCES = Path("/etc/apt/sources.list.d/armbian.list")
+ARMBIAN_MIRRORS = (
+    "https://sg.sbcmirror.org/armbian-apt",
+    "https://mirror.twds.com.tw/armbian-apt",
+    "https://mirror.albony.in/armbian",
+)
+ARMBIAN_DEFAULT = "https://apt.armbian.com"
+APT_NETWORK = ("-o", "Acquire::http::Timeout=15", "-o", "Acquire::https::Timeout=15",
+               "-o", "Acquire::Retries=1", "-o", "APT::Update::Error-Mode=any")
+
+
+def probe_armbian(url, suite):
+    import time
+    start = time.monotonic()
+    try:
+        data = sp.check_output(["curl", "-4fsSL", "--proto", "=https", "--max-time", "15",
+                                "--max-filesize", "1048576", f"{url}/dists/{suite}/InRelease"],
+                               stderr=sp.DEVNULL, timeout=17)
+        if (data.startswith(b"-----BEGIN PGP SIGNED MESSAGE-----")
+                and b"Codename: " + suite.encode() in data.splitlines()
+                and re.search(rb"(?m)^Architectures: .*\barm64\b", data)):
+            return time.monotonic() - start
+    except (OSError, sp.SubprocessError):
+        pass
+    return None
+
+
+def update_indices():
+    from concurrent.futures import ThreadPoolExecutor
+    src = ARMBIAN_SOURCES
+    allowed = (*ARMBIAN_MIRRORS, ARMBIAN_DEFAULT)
+    raw = current(src) if src.is_file() and not src.is_symlink() else None
+    entries = list(re.finditer(
+        rb"(?m)^[ \t]*deb(?:[ \t]+\[[^\]\n]*\])?[ \t]+(https?://[^\s]+)[ \t]+([a-z0-9-]+)[ \t]+", raw or b""))
+    if (len(entries) != 1 or not shutil.which("curl") or
+            entries[0][1].rstrip(b"/").replace(b"http:", b"https:", 1) not in
+            [url.encode() for url in allowed]):
+        print("APT | Mempertahankan konfigurasi sumber yang ada.", flush=True)
+        run("apt-get", *APT_NETWORK, "update")
+        return
+    trusted(src.parent)
+    st = src.stat()
+    need(st.st_uid == 0 and not st.st_mode & 0o022, "Periksa izin armbian.list")
+    m = entries[0]
+    suite = m[2].decode()
+    print(f"APT | Uji paralel mirror Armbian {suite} via IPv4 (maks. 15 detik)", flush=True)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        times = list(pool.map(lambda u: probe_armbian(u, suite), ARMBIAN_MIRRORS))
+    ranked = []
+    for url, elapsed in zip(ARMBIAN_MIRRORS, times):
+        print("APT |", url, f"{elapsed:.2f} detik" if elapsed is not None else "tidak tersedia", flush=True)
+        if elapsed is not None:
+            ranked.append((elapsed, url))
+    # Stable sort retains SG, TW, IN order on ties. APT still checks signatures.
+    urls = [u for _, u in sorted(ranked, key=lambda item: item[0])]
+    urls.append(ARMBIAN_DEFAULT)
+    original = m[1].decode().rstrip("/")
+    if original not in urls:
+        urls.append(original)
+    # Test the complete APT configuration before changing the actual source.
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="all-ai-mirror-") as tmp:
+        parts = Path(tmp)
+        parts.chmod(0o755)
+        for entry in src.parent.iterdir():
+            if entry != src and entry.suffix in (".list", ".sources"):
+                (parts / entry.name).symlink_to(entry)
+        for url in urls:
+            need(current(src) == raw, "armbian.list berubah selama instalasi")
+            body = raw[:m.start(1)] + url.encode() + raw[m.end(1):]
+            atomic(parts / src.name, body, 0o644)
+            print("APT | Memperbarui indeks melalui", url, flush=True)
+            ipv4 = ("-o", "Acquire::ForceIPv4=true") if url in ARMBIAN_MIRRORS and ranked else ()
+            try:
+                run("apt-get", *APT_NETWORK, *ipv4, "-o", f"Dir::Etc::sourceparts={parts}", "update")
+            except sp.CalledProcessError:
+                print("APT | Pembaruan gagal, konfigurasi asli dipertahankan.", flush=True)
+                continue
+            if body != raw:
+                need(current(src) == raw and not os.listxattr(src), "Periksa perubahan atau ACL armbian.list")
+                with tempfile.NamedTemporaryFile(dir="/root", prefix="armbian.list-", delete=False) as backup:
+                    backup.write(raw)
+                print("Cadangan sumber Armbian:", backup.name, flush=True)
+                atomic(src, body, st.st_mode & 0o777, st.st_uid, st.st_gid)
+            print("APT | Mirror aktif:", url, flush=True)
+            return
+    raise ValueError("Semua percobaan apt-get update gagal. Periksa pesan APT di atas.")
+
+
 def apt_update_if_needed(names, sshfs=False):
+    if globals().get("dns_index_ready"):
+        print("APT | Menggunakan indeks yang sudah diverifikasi pada tahap DNS-STB.")
+        return True
     if not apt_needs_index(names, sshfs):
         print("APT: paket sudah lengkap; tidak mengunduh indeks")
         return False
-    run("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+    update_indices()
     return True
 
 
@@ -2314,14 +2405,15 @@ def inspect_lan():
     return ips[0]
 
 
-def conflict(mac,ip,current):
+def conflict(app,mac,ip,current):
     require(not any(row.get("address","").upper()==mac and row.get("ifname")!="eth0"
                     for row in json.loads(run("ip","-j","link","show"))),"MAC dipakai antarmuka lain.")
     require(not any(a.get("local")==ip for row in json.loads(run("ip","-j","-4","addr","show"))
                     if row["ifname"]!="eth0" for a in row["addr_info"]),"IP sudah dipakai antarmuka lain.")
     if not shutil.which("arping"):
         print("[DNS-STB] Memperbarui indeks APT", flush=True)
-        run("apt-get","-o","APT::Update::Error-Mode=any","update",timeout=600)
+        app.update_indices()
+        app.dns_index_ready = True
         print("[DNS-STB] Memasang iputils-arping", flush=True)
         run("apt-get","install","--no-remove","--no-install-recommends","-y","iputils-arping",timeout=300)
     require(run("dpkg-query","-W","-f=${Status}","iputils-arping").endswith("ok installed"),
@@ -2397,7 +2489,7 @@ def prepare(app,options):
     require(shutil.which("nmcli"),"DNS-STB membutuhkan NetworkManager aktif di eth0. Jaringan tidak diubah.")
     uuid=profile()
     stb=(mac,ip,uuid)
-    conflict(mac,ip,current)
+    conflict(app,mac,ip,current)
     require(profile()==uuid and inspect_lan()==active and MACFILE.read_text().strip().upper()==current,
             "Jaringan berubah selama pemeriksaan konflik.")
     print("[DNS-STB] Tidak terdeteksi konflik IP", flush=True)
