@@ -29,5 +29,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Armbian-dadi/refs
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hdadis/Script/refs/heads/main/DeepClean)"
 sudo /root/cleanup.sh
 
+#pengisian token AriaNg
+grep -r '^rpc-secret=' /etc/aria2/ /root/.aria2/ /home/*/.aria2/ 2>/dev/null
 
 echo "Instalasi selesai!"
