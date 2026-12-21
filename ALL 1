@@ -1160,7 +1160,8 @@ def modules(plan, args, names, busy):
         plan.managed(
             monitor.parent / "actions.py",
             (HERE / "actions.py").read_bytes(),
-            prior=("22a14b175b59a5f10dc3c1f0b5ca82eeac61761a6dad54292dc002bb5818273e",
+            prior=("940cc2c6883df8d8881327b73a325480a3adb1183cacf8b7e737063de0b90bce",
+                   "22a14b175b59a5f10dc3c1f0b5ca82eeac61761a6dad54292dc002bb5818273e",
                    "1283e2bff28863177eb380bdc0601c1342c36f8a40a2671012217031f5353479",
                    PRIOR_SHA256["actions-legacy.txt"],
                    PRIOR_SHA256["actions-format-v1.txt"],
@@ -1173,11 +1174,6 @@ def modules(plan, args, names, busy):
                    PRIOR_SHA256["actions-dns-v1.txt"],
                    PRIOR_SHA256["actions-ready-v1.txt"]),
         )
-        plan.managed(monitor.parent / "adguard_clean.py", (HERE / "adguard_clean.py").read_bytes(),
-                     prior=("cf52b24c0171a57c3ecdbefdabf8c72858e8656207aeef4074616ded40adfd1a",
-                   PRIOR_SHA256["adguard-clean-v1.txt"],
-                            PRIOR_SHA256["adguard-clean-emmc-v1.txt"],
-                            PRIOR_SHA256["adguard-clean-isolated-v1.txt"],))
         refresh_files(plan)
         # Retire only the two unchanged generated files from the previous preview.
         # Never remove a credential or a locally edited file.
@@ -1688,6 +1684,11 @@ def health(names):
 
 
 def refresh_files(plan):
+    plan.managed("/usr/local/share/all-ai/adguard_clean.py", (HERE / "adguard_clean.py").read_bytes(),
+                 prior=("cf52b24c0171a57c3ecdbefdabf8c72858e8656207aeef4074616ded40adfd1a",
+               PRIOR_SHA256["adguard-clean-v1.txt"],
+                        PRIOR_SHA256["adguard-clean-emmc-v1.txt"],
+                        PRIOR_SHA256["adguard-clean-isolated-v1.txt"],))
 
     config = refresh.CONFIG
     trusted(config.parent)
@@ -1715,7 +1716,10 @@ def refresh_files(plan):
     plan.managed(
         "/usr/local/share/all-ai/refresh.py",
         (HERE / "refresh.py").read_bytes(),
-        prior=("61b2186e1650e957616db53e20d4cc242aea610cde0d2abcbf9b814279279cdd",
+        prior=("8659642fc85fd8692a3cdf6441c11b17530bca1de754f2c67eff53bea37a5a1f",
+            "7c718c9987df09ced260bb123b641f1408038040b08606b72e91f6ff70105207",
+            "3249bc82441df8adeab9495027824f1a3d818ec5166c1e547651a5c7f47704c7",
+            "61b2186e1650e957616db53e20d4cc242aea610cde0d2abcbf9b814279279cdd",
             "9315a895c69a130a3df50ed73b46c800f538b0d6fcf09f713b79fbfc64c26a0b",
                    "6b38e00474ca49ded27b359944e2eba3db763e583ce3837709893377238a1041",
             "3870e985fd7c5e862b656b5eaf9cebb5521e2caedf9501c4d110b08833b1e414",
@@ -1735,6 +1739,7 @@ def refresh_files(plan):
         "/usr/local/share/all-ai/telemetry.py",
         (HERE / "telemetry.py").read_bytes(),
         prior=(
+            "3da58a4927bfd41949a1f091fd131e1525252772c647ea2dc976e8b9724a96e9",
             "1b55dcbe209dbf49f1180b6919eee0f2e5dcc66c54cedefb35745c87465b5d54",
             "320d3baa93686bdaa8aa70e0c43c14cf6e94707ffd9835e766ebd58d4db5ed69",
         ),
@@ -1745,7 +1750,7 @@ def refresh_files(plan):
     )
     plan.managed("/usr/local/bin/refresh", (HERE / "refresh").read_bytes(), 0o755,
                  prior=(PRIOR_SHA256["refresh-wrapper-v1.txt"],))
-    plan.managed("/usr/local/share/all-ai/clean-stb.py", (HERE / "clean-stb.py").read_bytes())
+    plan.managed("/usr/local/share/all-ai/clean-stb.py", (HERE / "clean-stb.py").read_bytes(), prior=("af5f63df27ed369afb5ec09fbb6f59652a12373c39df7218299e353f2d3d400a",))
     plan.managed("/usr/local/share/all-ai/storage_policy.py", (HERE / "storage_policy.py").read_bytes(),
                  prior=("223f4e96630d37fe79b7cbddbc706336e5ba0b05012900c19667ff3a685dd956",
                         "967a7c544c7b93fa1a7aac7d89addd838e126a9c96584a5d365fd1c2db52bfd3",
@@ -5823,7 +5828,8 @@ def node_build_running():
     return False
 
 
-TARGETS = (ARCHIVES, *NODE_CACHES, LISTS)
+NPM_LOGS = Path("/root/.npm/_logs")
+TARGETS = (ARCHIVES, *NODE_CACHES, NPM_LOGS, LISTS)
 MIB = 2**20
 
 
@@ -5855,6 +5861,23 @@ def scan(fd, dev, mount, recursive, path=None, extra_uid=None):
 
 
 def clean(path, apply):
+    if path == NPM_LOGS:
+        import time
+        with pinned(path) as (fd, dev, mount):
+            if node_build_running():
+                raise BlockingIOError("NPM aktif")
+            cutoff = time.time() - 7 * 86400
+            count = 0
+            for name in os.listdir(fd):
+                if not re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9_-]+Z-debug(?:-\d+)?\.log", name):
+                    continue
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if regular(st, dev) and st.st_mtime < cutoff:
+                    if apply:
+                        remove_entry(fd, name, dev, mount)
+                    count += 1
+            print(f"Log debug NPM >7 hari: {count}")
+        return
     node = path in NODE_CACHES
     extra_uid = None
     if path == NODE_CACHES[1]:
@@ -9095,8 +9118,6 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import refresh
-import adguard_clean
-import storage_policy
 
 sys.path.pop(0)
 
@@ -9361,76 +9382,6 @@ def leases():
     return "\n".join(lines)
 
 
-def wait_adguard(timeout=60):
-    """Poll the existing DNS listener; do not restart a warming-up service."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        started = time.monotonic()
-        try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            hosts = refresh.dns_ports(timeout=min(3, remaining)).get("AdGuardHome", [])
-            for host in hosts[:2]:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                if refresh.probe("AdGuardHome", 53, host, timeout=min(4, remaining)):
-                    return True
-        except (OSError, sp.SubprocessError, ValueError):
-            pass
-        delay = min(5 - (time.monotonic() - started), deadline - time.monotonic())
-        if delay > 0:
-            time.sleep(delay)
-    return False
-
-
-def restart_dns():
-    result = []
-    for service in ("unbound", "AdGuardHome"):
-        try:
-            refresh.cmd("systemctl", "restart", service, timeout=30)
-            state = refresh.cmd("systemctl", "is-active", service, timeout=5)
-            result.append(service + " " + state)
-            if state != "active":
-                break
-            if service == "unbound":
-                # Do not interrupt AdGuard if its local upstream is unhealthy.
-                for _ in range(3):
-                    if refresh.probe("unbound", 5335):
-                        break
-                    time.sleep(1)
-                else:
-                    result.append("Unbound belum merespons DNS")
-                    break
-            else:
-                if wait_adguard():
-                    result.append("Respons DNS OK")
-                else:
-                    result.append("Peringatan: respons DNS belum terverifikasi setelah 60 detik")
-        except (OSError, sp.SubprocessError, ValueError):
-            result.append(service + " gagal atau waktu habis")
-            break
-    if len(result) < 2 or not any(line.startswith("AdGuardHome ") for line in result):
-        result.append("AdGuardHome tidak direstart")
-    return "\n".join(result)
-
-
-def clean_apps():
-    result = []
-    # FULL already handles eMMC under the same refresh lock.
-    for label, cleanup in (
-        ("AdGuard", adguard_clean.clean),
-    ):
-        try:
-            report = cleanup()
-            result.extend(report if isinstance(report, list) else [report])
-        except Exception:
-            result.append(label + ": pembersihan gagal; dilanjutkan")
-    result.extend(("", "Restart DNS:", restart_dns()))
-    return "\n".join(result)
-
-
 def perform(action):
     if action not in CHOICES:
         raise ValueError
@@ -9439,7 +9390,7 @@ def perform(action):
         return scanned if scanned is not None else leases()
     try:
         if action == "clean":
-            return refresh.manual(full=True, after=clean_apps)
+            return refresh.manual(full=True)
         with refresh.exclusive():
             result = []
             for service in ("smbd", "cups"):
@@ -10556,19 +10507,155 @@ def exclusive():
         os.close(fd)
 
 
+def resources():
+    try:
+        available = int(re.search(r"^MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text(), re.M)[1])
+        return available / 1024, shutil.disk_usage("/").free / MIB
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def camera_report():
+    # No recursive walks, snapshots, camera credentials or requests to the recorder.
+    result = []
+    if not Path("/etc/systemd/system/cctv-lite.service").is_file():
+        return result
+    for label, executable in (("CCTV Lite", "/opt/cctv-lite/app.py"), ("go2rtc", "/opt/cctv-lite/go2rtc")):
+        rss = 0
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                with (proc / "cmdline").open("rb") as f:
+                    argv = f.read(1024).split(b"\0")[:4]
+                if os.fsencode(executable) not in argv:
+                    continue
+                match = re.search(r"^VmRSS:\s+(\d+)", (proc / "status").read_text(), re.M)
+                if match:
+                    rss += int(match[1])
+            except (OSError, UnicodeError):
+                continue
+        result.append(f"{label} RSS {rss/1024:.1f} MiB" if rss else label + " tidak terdeteksi")
+    try:
+        login = cmd("curl", "--noproxy", "*", "-fsS", "--max-time", "3", "--unix-socket",
+                    "/run/cctv-session/web.sock", "http://localhost/login", timeout=4)
+        result.append("Login CCTV OK" if 'id="login"' in login else "Periksa halaman login CCTV")
+    except (OSError, sp.SubprocessError, UnicodeError):
+        result.append("Login CCTV tidak merespons atau versi lama")
+    try:
+        ext = telemetry.mounts().get("/mnt/External")
+        if not ext:
+            result.append("HDD CCTV tidak terpasang")
+        elif telemetry.external_disk(ext) is None:
+            result.append("HDD CCTV belum terverifikasi")
+        else:
+            raw = cmd("timeout", "3", "stat", "-f", "-c", "%a %b %S", "/mnt/External", timeout=5)
+            avail, total, size = map(int, raw.split())
+            result.append(f"HDD CCTV bebas {avail*size/2**30:.1f}/{total*size/2**30:.1f} GiB")
+    except (OSError, sp.SubprocessError, ValueError):
+        result.append("Kapasitas HDD CCTV tidak tersedia")
+    return result
+
+
+def wait_adguard(timeout=60):
+    """Poll the existing DNS listener; do not restart a warming-up service."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        started = time.monotonic()
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            hosts = dns_ports(timeout=min(3, remaining)).get("AdGuardHome", [])
+            for host in hosts[:2]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                if probe("AdGuardHome", 53, host, timeout=min(4, remaining)):
+                    return True
+        except (OSError, sp.SubprocessError, ValueError):
+            pass
+        delay = min(5 - (time.monotonic() - started), deadline - time.monotonic())
+        if delay > 0:
+            time.sleep(delay)
+    return False
+
+
+def restart_dns():
+    result = []
+    for service in ("unbound", "AdGuardHome"):
+        try:
+            cmd("systemctl", "restart", service, timeout=30)
+            state = cmd("systemctl", "is-active", service, timeout=5)
+            result.append(service + " " + state)
+            if state != "active":
+                break
+            if service == "unbound":
+                # Do not interrupt AdGuard if its local upstream is unhealthy.
+                for _ in range(3):
+                    if probe("unbound", 5335):
+                        break
+                    time.sleep(1)
+                else:
+                    result.append("Unbound belum merespons DNS")
+                    break
+            else:
+                if wait_adguard():
+                    result.append("Respons DNS OK")
+                else:
+                    result.append("Peringatan: respons DNS belum terverifikasi setelah 60 detik")
+        except (OSError, sp.SubprocessError, ValueError):
+            result.append(service + " gagal atau waktu habis")
+            break
+    if len(result) < 2 or not any(line.startswith("AdGuardHome ") for line in result):
+        result.append("AdGuardHome tidak direstart")
+    return "\n".join(result)
+
+
+def clean_apps():
+    import adguard_clean
+    result = []
+    try:
+        if any(cmd("systemctl", "is-active", unit, timeout=5) != "active"
+               for unit in ("unbound", "AdGuardHome")):
+            return "DNS tidak lengkap, restart dilewati"
+    except (OSError, sp.SubprocessError):
+        return "DNS tidak aktif atau belum terpasang, restart dilewati"
+    # FULL already handles eMMC under the same refresh lock.
+    for label, cleanup in (
+        ("AdGuard", adguard_clean.clean),
+    ):
+        try:
+            report = cleanup()
+            result.extend(report if isinstance(report, list) else [report])
+        except Exception:
+            result.append(label + ": pembersihan gagal; dilanjutkan")
+    result.extend(("", "Restart DNS:", restart_dns()))
+    return "\n".join(result)
+
+
 def manual(dry=False, full=False, after=None):
+    # Older Telegram workers pass after. FULL now runs the shared cleanup exactly once.
     with exclusive():
         low_priority()
+        before = resources() if full else None
         notes, alerts, blocked = inspect(config(), dry)
         if full and not blocked:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             try:
                 import storage_policy
                 storage_policy.full_cleanup(dry, notes, alerts)
+                if dry:
+                    notes.append("Rencana DeepClean: bersihkan log debug NPM >7 hari, AdGuard dan restart DNS aktif.")
+                else:
+                    notes.extend(("", "Pembersihan aplikasi:", *clean_apps().splitlines()))
             finally:
                 sys.path.pop(0)
-        if after is not None and not dry and not blocked:
-            notes.extend(("", "Pembersihan aplikasi:", *after().splitlines()))
+        if full:
+            report = camera_report()
+            end = resources()
+            if before and end and not dry and not blocked:
+                report[:0] = [f"{title} {old:.1f} → {new:.1f} MiB ({new-old:+.1f})"
+                              for title, old, new in zip(("RAM tersedia", "eMMC bebas"), before, end)]
+            notes[:0] = report
         return "\n".join(
             [
                 ("Simulasi REFRESH" if dry else "REFRESH") + (" FULL" if full else ""),
