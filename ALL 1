@@ -7702,7 +7702,7 @@ def parse_link(data,prev):
     if not link and prev:
         return valid(dict(prev,name=data['name'],mode=data.get('mode',prev['mode'])))
     m=re.fullmatch(r'rtsp://([^:\s/]+):([^\s]+)@(192\.168\.18\.[0-9]{1,3})(?::554)?/stream1/?',link,re.I)
-    if not m or len(link)>2048:raise ValueError('Gunakan rtsp://username:password@192.168.18.11:554/stream1')
+    if not m or len(link)>2048:raise ValueError('Gunakan rtsp://Username:Password@IPAddress:Port/stream1')
     try:
         user,pw=[url.unquote(x,errors='strict') for x in m.group(1,2)]
     except UnicodeError:raise ValueError('Periksa penulisan akun pada link RTSP') from None
@@ -8132,7 +8132,7 @@ section{overflow:auto;padding:16px;min-height:0}
 #playing{max-width:72%}
 @media(max-width:850px),(max-height:540px){#playback{display:block;padding:6px}#playback aside,#library{padding:10px;margin-bottom:8px}#days{margin:8px 0}#days button{height:38px}#clips{flex:none;max-height:52vh}#clips button{font-size:12px;padding:5px;gap:5px}#watch{height:50vw;max-height:55vh}}
 </style>
-<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Playback</button><button data-tab="camera">Kamera</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button><button id="logout" type="button">Logout</button></nav>
+<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Recorded</button><button data-tab="camera">Kamera</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button><button id="logout" type="button">Logout</button></nav>
 <div id="note" role="status"></div>
 <section id="live"><div id="moveHelp" hidden>Geser kotak atau pilih dua nama untuk bertukar posisi. Remote: OK pada kotak, geser dengan panah, lalu OK untuk menyimpan. Esc untuk batal.</div><div id="positions" hidden></div>
 <div id="tiles"></div><div id="empty" class="pane"><h2>Hubungkan kamera pertama</h2><p>Gunakan akun kamera lokal dari aplikasi Tapo. Siapkan alamat IP kamera dan aktifkan deteksi gerakan.</p><button class="primary" onclick="tab('camera')">Tambah kamera</button></div></section>
@@ -8145,8 +8145,8 @@ section{overflow:auto;padding:16px;min-height:0}
 
 <section id="camera" hidden><div id="slots"></div>
 <form id="form" autocomplete="off"><h2 id="camtitle">Kamera</h2>
-<div class="fields" id="registration"><label>Nama kamera<input id="name" required maxlength="45" placeholder="Harap di isi"></label>
-<label>Link RTSP<input id="rtsp" required type="password" autocomplete="new-password" spellcheck="false" maxlength="2048" placeholder="rtsp://username:password@192.168.18.11:554/stream1"></label></div>
+<div class="fields" id="registration"><label>Nama Kamera<input id="name" required maxlength="45" placeholder="Nama Kamera"></label>
+<label>Link RTSP<input id="rtsp" required type="password" autocomplete="new-password" spellcheck="false" maxlength="2048" placeholder="rtsp://Username:Password@IPAddress:Port/stream1"></label></div>
 <div id="advanced"><h3>Pengaturan lanjutan</h3>
 <label>Deteksi gerakan<select id="mode"><option value="auto">Otomatis · ONVIF lalu lokal jika koneksi gagal</option><option value="onvif">ONVIF saja</option><option value="local">Lokal · substream 2 fps</option><option value="off" selected>Live saja</option></select></label>
 </div><p id="sensor"></p><div class="row"><button class="primary">Simpan kamera</button><button type="button" id="test">Uji rekam</button><button type="button" id="remove">Hapus kamera</button></div>
@@ -8370,7 +8370,7 @@ function edit(i){
  $('camtitle').textContent='Kamera '+i
  $('name').value=c.name||''
  $('rtsp').value='';$('rtsp').required=!c.ip
- $('rtsp').placeholder=c.ip?'Tersimpan · '+c.ip+' · kosongkan jika tetap':'rtsp://username:password@192.168.18.11:554/stream1'
+ $('rtsp').placeholder=c.ip?'Tersimpan · '+c.ip+' · kosongkan jika tetap':'rtsp://Username:Password@IPAddress:Port/stream1'
 
  $('mode').value=c.mode||'off';$('sensor').textContent=info(state?.cams[i])
  $('test').disabled=$('remove').disabled=!c.ip
