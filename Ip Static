@@ -12,6 +12,11 @@ fi
 
 echo "Mengatur IP Static pada koneksi: $CON_NAME"
 
+# Ganti MAC Address
+nmcli connection modify "Wired connection 1" \
+802-3-ethernet.cloned-mac-address 74:51:BA:0F:2E:E1
+
+
 # Terapkan konfigurasi IP Static dan DNS
 sudo nmcli connection modify "Wired connection 1" \
   ipv4.method manual \
