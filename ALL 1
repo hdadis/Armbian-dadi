@@ -24,13 +24,14 @@
 
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-unset ALL_NEW_RESUME
+unset ALL_NEW_RESUME ALL1_FRESH
 if [[ ${1:-} == --resume-stb ]]; then
     shift
     export ALL_NEW_RESUME=1
     set -- --install samba moc printer downloader cctv-lite "$@"
 elif [[ ${1:-} == --fresh ]]; then
     shift
+    export ALL1_FRESH=1
     set -- --install "$@"
 fi
 work=$(mktemp -d /tmp/all-new.XXXXXXXXXX)
@@ -1392,6 +1393,35 @@ def probe_armbian(url, suite):
     return None
 
 
+def armbian_permissions(src, raw):
+    trusted(src.parent)
+    st = src.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "armbian.list bukan file tunggal")
+    if st.st_uid == 0 and not st.st_mode & 0o022:
+        return st
+    need(os.environ.get("ALL1_FRESH") == "1" and os.geteuid() == 0,
+         "Periksa izin armbian.list atau gunakan --fresh")
+    # Never promote arbitrary APT directives or signature overrides to trusted files.
+    lines = [line.split(b"#", 1)[0].strip() for line in raw.splitlines()]
+    lines = [line for line in lines if line]
+    entry = re.fullmatch(
+        rb"deb\s+(?:\[(?:arch=arm64|signed-by=/(?:usr/share/keyrings|etc/apt/keyrings)/armbian[A-Za-z0-9_.-]*\.gpg)"
+        rb"(?:\s+(?:arch=arm64|signed-by=/(?:usr/share/keyrings|etc/apt/keyrings)/armbian[A-Za-z0-9_.-]*\.gpg))*\]\s+)?"
+        rb"(https?://[^\s]+)\s+[a-z0-9-]+(?:\s+[a-z0-9_-]+)+", lines[0]) if len(lines)==1 else None
+    need(entry and entry[1].rstrip(b"/").replace(b"http:", b"https:", 1) in
+         [u.encode() for u in (*ARMBIAN_MIRRORS, ARMBIAN_DEFAULT)],
+         "Sumber Armbian kustom, periksa izin dan isi armbian.list secara manual")
+    need(not os.listxattr(src) and not os.path.ismount(src) and current(src) == raw
+         and os.path.samestat(st, src.lstat()), "Periksa ACL, mount atau perubahan armbian.list")
+    # Replace the inode so previously opened writable handles cannot change the new file.
+    atomic(src, raw, 0o644)
+    st = src.lstat()
+    need((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (0, 0, 0o644)
+         and current(src) == raw, "Verifikasi izin armbian.list gagal")
+    print("APT | Izin armbian.list diperbaiki ke root:root 0644", flush=True)
+    return st
+
+
 def update_indices():
     from concurrent.futures import ThreadPoolExecutor
     src = ARMBIAN_SOURCES
@@ -1405,9 +1435,7 @@ def update_indices():
         print("APT | Mempertahankan konfigurasi sumber yang ada.", flush=True)
         run("apt-get", *APT_NETWORK, "update")
         return
-    trusted(src.parent)
-    st = src.stat()
-    need(st.st_uid == 0 and not st.st_mode & 0o022, "Periksa izin armbian.list")
+    st = armbian_permissions(src, raw)
     m = entries[0]
     suite = m[2].decode()
     print(f"APT | Uji paralel mirror Armbian {suite} via IPv4 (maks. 15 detik)", flush=True)
