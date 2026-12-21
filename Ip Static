@@ -1,5 +1,7 @@
 #!/bin/bash
 
+# source /etc/network/interfaces.d/*
+
 # Deteksi otomatis nama koneksi Ethernet yang sedang aktif
 CON_NAME=$(nmcli -t -f NAME,TYPE connection show --active | grep ethernet | head -n1 | cut -d: -f1)
 
