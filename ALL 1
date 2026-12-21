@@ -239,6 +239,7 @@ def audit():
         "speedtest",
         "aria2c",
         "yt-dlp",
+        "deno",
     ):
         print(cmd, shutil.which(cmd) or "-")
     if shutil.which("lsblk"):
@@ -1239,6 +1240,8 @@ LoadCredential=owner:/etc/all-ai/owner""",
             (
                 digest(template),
                 digest(capacity.SMALL.downloader(template)),
+                "c9a41a3a349b075524be05cfec15e4b38ed4a4c920962114bd54448d9e49da4a",
+                "96143cc60163362e2ea87327d4eaa7cc67c06b0ee5d682f49b1ee2919e427899",
                 digest(legacy),
                 digest(capacity.SMALL.downloader(legacy)),
                 "96ce4983f2e9609565ab659414bd6dbe4ffdd60c1d8dd2d08c3bb3f123efe3a6",
@@ -1845,6 +1848,7 @@ def prepare_assets(args, name, folder):
             raise deploy.Pending("Aria2 lama aktif")
         deploy.prompt_credentials(app, "2", ["aria.conf"])
         deploy.install_ytdlp(app, folder)
+        deploy.install_deno(app, folder, args.user)
         args.prepared_ytdlp = True
     elif ((name == "adguard" and not AGH.exists() and not (AGH.parent / "AdGuardHome").exists())
           or (name == "ariang" and digest(current(Path("/var/www/all-ai-ariang/index.html")))
@@ -2551,6 +2555,93 @@ def artifact(app, args, name, folder):
     app.checked(dest, sha)
     args.archive = str(dest)
     args.sha256 = sha
+
+
+DENO_VERSION = "2.9.9"
+DENO_DEST = Path("/usr/local/bin/deno")
+DOWNLOAD_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def runtime_probe(user, executable, ytdlp=False):
+    # Same unprivileged account and PATH as ai-download. No network request.
+    prefix = ["/usr/sbin/runuser", "-u", user, "--", "/usr/bin/env", "-i",
+              "PATH=" + DOWNLOAD_PATH, "HOME=" + pwd.getpwnam(user).pw_dir,
+              "DENO_NO_UPDATE_CHECK=1", "LC_ALL=C.UTF-8"]
+    cmd = [str(executable), "--version"]
+    if ytdlp:
+        cmd = ["/usr/local/bin/yt-dlp", "--ignore-config", "--no-cache-dir",
+               "--verbose", "--simulate", "--load-info-json", "-"]
+        if executable != DENO_DEST and Path(executable).name.startswith(".deno-"):
+            cmd.extend(["--js-runtimes", "deno:" + str(executable)])
+    data = json.dumps({"id": "check", "title": "check", "extractor": "generic",
+                       "extractor_key": "Generic", "url": "https://example.invalid/check.mp4",
+                       "ext": "mp4", "protocol": "https"})
+    result = sp.run(prefix + cmd, input=data, stdout=sp.PIPE, stderr=sp.STDOUT,
+                    text=True, errors="replace", timeout=60, cwd="/")
+    if ytdlp:
+        line = next((x for x in result.stdout.splitlines() if "JS runtimes:" in x), "")
+        return bool(re.search(r"\bdeno[- ]\d+\.\d+\.\d+", line, re.I)
+                    and "unsupported" not in line.lower() and result.returncode == 0)
+    m = re.search(r"(?m)^deno (\d+)\.(\d+)\.(\d+)", result.stdout)
+    return tuple(map(int, m.groups())) if m and result.returncode == 0 else ()
+
+
+def install_deno(app, folder, user):
+    import zipfile
+    user = app.account(user)
+    dest = DENO_DEST
+    existing = shutil.which("deno", path=DOWNLOAD_PATH)
+    if existing and runtime_probe(user, existing) >= (2, 3, 0) and runtime_probe(user, existing, True):
+        print("Deno kompatibel dan terdeteksi yt-dlp untuk", user, "- instalasi dilewati")
+        return
+    app.trusted(dest.parent)
+    if os.path.lexists(dest):
+        st = dest.lstat()
+        app.need(dest.is_file() and not dest.is_symlink() and st.st_nlink == 1
+                 and st.st_uid == 0 and not st.st_mode & 0o022, "Periksa file Deno lokal")
+        v = runtime_probe(user, dest)
+        app.need(v and v < tuple(map(int, DENO_VERSION.split("."))),
+                 "Deno lokal tidak terverifikasi oleh yt-dlp, binary dipertahankan")
+    app.capacity.check(256 * 2**20)
+    asset = "deno-aarch64-unknown-linux-gnu.zip"
+    base = f"https://github.com/denoland/deno/releases/download/v{DENO_VERSION}/"
+    with tempfile.TemporaryDirectory(dir=folder, prefix="deno-") as td:
+        archive = Path(td) / asset
+        checksum = Path(td) / (asset + ".sha256sum")
+        print("Deno ARM64", DENO_VERSION, "| memeriksa SHA256 rilis resmi", flush=True)
+        for path, limit in ((checksum, 4096), (archive, 80 * 2**20)):
+            app.run("curl", "-q", "--proto", "=https", "--proto-redir", "=https",
+                    "-fsSL", "--retry", "2", "--max-time", "180", "--max-filesize",
+                    str(limit), "-o", str(path), base + path.name)
+        parts = checksum.read_text().strip().split()
+        app.need(len(parts) in (1, 2) and re.fullmatch("[0-9a-f]{64}", parts[0])
+                 and (len(parts) == 1 or parts[1].lstrip("*") == asset), "Checksum Deno tidak valid")
+        app.checked(archive, parts[0])
+        with zipfile.ZipFile(archive) as z:
+            entries = [e for e in z.infolist() if e.filename == "deno"]
+            app.need(len(entries) == 1 and 20 < entries[0].file_size <= 192 * 2**20,
+                     "Isi ZIP Deno tidak sesuai")
+            with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".deno-", delete=False) as f:
+                tmp = Path(f.name)
+                try:
+                    with z.open(entries[0]) as src:
+                        header = src.read(20)
+                        app.need(header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\xb7\x00",
+                                 "Deno bukan ELF ARM64")
+                        f.write(header)
+                        shutil.copyfileobj(src, f, 256 * 1024)
+                    f.flush()
+                    os.fsync(f.fileno())
+                    os.fchmod(f.fileno(), 0o755)
+                    f.close()
+                    app.need(runtime_probe(user, tmp) == tuple(map(int, DENO_VERSION.split("."))),
+                             "Deno gagal diuji sebagai " + user)
+                    app.need(runtime_probe(user, tmp, True), "Uji yt-dlp dengan Deno baru gagal")
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)
+    app.need(runtime_probe(user, dest, True), "yt-dlp belum mendeteksi Deno untuk " + user)
+    print("Deno terdeteksi oleh yt-dlp untuk", user)
 
 
 def install_ytdlp(app, folder):
@@ -3436,6 +3527,7 @@ def stage(app, args, name, folder):
         prompt_credentials(app, "2", ["aria.conf"])
         if not getattr(args, "prepared_ytdlp", False):
             install_ytdlp(app, folder)
+            install_deno(app, folder, args.user)
     if name == "ariang":
         if active(app, "ariang"):
             raise Pending("AriaNg lama aktif")
@@ -3536,6 +3628,8 @@ def install(app, options):
     if options.sshfs:
         app.need("downloader" in names, "--sshfs memerlukan downloader")
     print("Urutan instalasi:", ", ".join(names))
+    if "downloader" in names:
+        print("Runtime yt-dlp: gunakan Deno kompatibel atau pasang ARM64", DENO_VERSION)
     print("Paket unik:", " ".join(app.packages(names)))
     for name in names:
         if name in ARCHIVES:
@@ -4096,6 +4190,7 @@ def usage(services):
                 "mocp",
                 "ffmpeg",
                 "yt-dlp",
+                "deno",
                 "aria2c",
                 "node",
                 "mariadbd",
@@ -7529,7 +7624,12 @@ case "$1" in
     m4a) args=(-o "%(title)s [%(id)s] - M4A.%(ext)s" -x --audio-format m4a -f "bestaudio[ext=m4a]/bestaudio/best") ;;
     *) exit 2 ;;
 esac
-exec nice -n 10 /usr/local/bin/yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
+# Private per-job JS cache, never clean another user's cache.
+export DENO_NO_UPDATE_CHECK=1
+DENO_DIR=$(mktemp -d /tmp/all-ai-deno.XXXXXXXX)
+export DENO_DIR
+trap 'rm -rf -- "$DENO_DIR"' EXIT
+nice -n 10 /usr/local/bin/yt-dlp "${size_limit[@]}" --concurrent-fragments 1 --postprocessor-args "ffmpeg:-threads 1" --ignore-config --match-filter '!is_live' --no-cache-dir --no-overwrites --no-playlist \
     --paths home:. --paths temp:. "${args[@]}" -- "$2"
 END_ALL_NEW
 
