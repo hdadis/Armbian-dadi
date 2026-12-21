@@ -8132,10 +8132,10 @@ section{overflow:auto;padding:16px;min-height:0}
 #playing{max-width:72%}
 @media(max-width:850px),(max-height:540px){#playback{display:block;padding:6px}#playback aside,#library{padding:10px;margin-bottom:8px}#days{margin:8px 0}#days button{height:38px}#clips{flex:none;max-height:52vh}#clips button{font-size:12px;padding:5px;gap:5px}#watch{height:50vw;max-height:55vh}}
 </style>
-<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Recorded</button><button data-tab="camera">Kamera</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button><button id="logout" type="button">Logout</button></nav>
+<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Recorded</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button><button id="logout" type="button">Logout</button></nav>
 <div id="note" role="status"></div>
 <section id="live"><div id="moveHelp" hidden>Geser kotak atau pilih dua nama untuk bertukar posisi. Remote: OK pada kotak, geser dengan panah, lalu OK untuk menyimpan. Esc untuk batal.</div><div id="positions" hidden></div>
-<div id="tiles"></div><div id="empty" class="pane"><h2>Hubungkan kamera pertama</h2><p>Gunakan akun kamera lokal dari aplikasi Tapo. Siapkan alamat IP kamera dan aktifkan deteksi gerakan.</p><button class="primary" onclick="tab('camera')">Tambah kamera</button></div></section>
+<div id="tiles"></div><div id="empty" class="pane"><h2>Hubungkan kamera pertama</h2><p>Gunakan akun kamera lokal dari aplikasi Tapo. Siapkan alamat IP kamera dan aktifkan deteksi gerakan.</p><button class="primary" onclick="tab('settings')">Tambah kamera</button></div></section>
 <section id="playback" hidden>
 <aside><div class="row"><strong id="month"></strong><button id="prev" aria-label="Bulan sebelumnya">❮</button><button id="next" aria-label="Bulan berikutnya">❯</button></div>
 <div id="days"></div><small><span style="color:#aaf6bf">●</span> Ada rekaman · WIB</small></aside>
@@ -8143,7 +8143,7 @@ section{overflow:auto;padding:16px;min-height:0}
 <div id="player" hidden><video id="watch" playsinline controls></video><div class="row"><span id="playing"></span><button id="closePlayer">Tutup</button></div></div>
 <div id="clips"></div></div></section>
 
-<section id="camera" hidden><div id="slots"></div>
+<section id="settings" hidden><h2>Kamera</h2><div id="slots"></div>
 <form id="form" autocomplete="off"><h2 id="camtitle">Kamera</h2>
 <div class="fields" id="registration"><label>Nama Kamera<input id="name" required maxlength="45" placeholder="Nama Kamera"></label>
 <label>Link RTSP<input id="rtsp" required type="password" autocomplete="new-password" spellcheck="false" maxlength="2048" placeholder="rtsp://Username:Password@IPAddress:Port/stream1"></label></div>
@@ -8151,8 +8151,8 @@ section{overflow:auto;padding:16px;min-height:0}
 <label>Deteksi gerakan<select id="mode"><option value="auto">Otomatis · ONVIF lalu lokal jika koneksi gagal</option><option value="onvif">ONVIF saja</option><option value="local">Lokal · substream 2 fps</option><option value="off" selected>Live saja</option></select></label>
 </div><p id="sensor"></p><div class="row"><button class="primary">Simpan kamera</button><button type="button" id="test">Uji rekam</button><button type="button" id="remove">Hapus kamera</button></div>
 <p>Gunakan akun lokal Tapo dan link /stream1. Live HD memakai /stream1. SD dan deteksi lokal memakai /stream2. Saat mengedit, kosongkan link untuk mempertahankan akun lama. Menyimpan kamera akan menyambungkan ulang semua stream.</p></form>
-<p id="help">Untuk menguji deteksi, berjalanlah di depan kamera dan cek waktu gerakan terakhir. Jika ONVIF tersambung tanpa mengirim gerakan, pilih Lokal. Uji rekam hanya menguji jalur penyimpanan.</p></section>
-<section id="settings" hidden><form id="preferences"><h2>Rekaman gerakan</h2><div class="fields"><label>Target sebelum gerakan (0–10 detik)<input type="number" min="0" max="10" required id="pre"></label><label>Setelah gerakan (5–120 detik)<input type="number" min="5" max="120" required id="post"></label>
+<p id="help">Untuk menguji deteksi, berjalanlah di depan kamera dan cek waktu gerakan terakhir. Jika ONVIF tersambung tanpa mengirim gerakan, pilih Lokal. Uji rekam hanya menguji jalur penyimpanan.</p>
+<form id="preferences"><h2>Rekaman gerakan</h2><div class="fields"><label>Target sebelum gerakan (0–10 detik)<input type="number" min="0" max="10" required id="pre"></label><label>Setelah gerakan (5–120 detik)<input type="number" min="5" max="120" required id="post"></label>
 <label>Ruang cadangan HDD (GiB)<input type="number" min="1" max="500" required id="reserve"></label><label>Ambang perubahan lokal (1–30%)<input type="number" min="1" max="30" required id="sensitivity"></label></div>
 <label><input type="checkbox" id="prune"> Saat ruang menipis, hapus klip tertua CCTV Lite yang berumur lebih dari satu jam.</label><p>Jika opsi ini mati, klip baru dijeda saat ruang kurang. Lokasi rekaman /mnt/External/CCTV. Durasi mengikuti interval keyframe. Video tanpa audio, waktu WIB.</p><button class="primary">Simpan pengaturan</button></form></section>
 <dialog id="big"><video muted autoplay playsinline controls id="full"></video><button onclick="document.getElementById('big').close()">Kembali</button></dialog>
@@ -8184,12 +8184,12 @@ async function api(path,data){
  return r.json()
 }
 function tab(x){
- if(x!=='camera')$('rtsp').value=''
+ if(x!=='settings')$('rtsp').value=''
  cancelMove()
  page=x;document.querySelectorAll('section').forEach(s=>s.hidden=s.id!==x)
  document.querySelectorAll('nav [data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===x))
  if(x!=='playback')leavePlayback();else clips()
- if(x==='camera')edit(slot)
+ if(x==='settings'){$('settings').scrollTop=0;edit(slot)}
  if(x==='settings'&&state){for(let k of keys)$(k).value=state[k];$('prune').checked=state.prune}
  live()
 }
@@ -8377,8 +8377,8 @@ function edit(i){
  Array.from($('slots').children).forEach((b,j)=>b.classList.toggle('on',j+1===i))
 }
 async function send(cmd,data={}){
- try{const r=await api('api',{cmd,id:slot,...data});note(r.info);$('rtsp').value=''
- if(r.restart){signature='';setTimeout(async()=>{await refresh();if(page==='camera')edit(slot)},4000)}else refresh()
+ try{const r=await api('api',{cmd,id:slot,...data});note(r.info);if(cmd==='save'||cmd==='remove')$('rtsp').value=''
+ if(r.restart){signature='';setTimeout(async()=>{await refresh();if(page==='settings')edit(slot)},4000)}else refresh()
  }catch(e){note(e.message)}
 }
 $('form').onsubmit=e=>{e.preventDefault();send('save',Object.fromEntries(['name','rtsp','mode'].map(k=>[k,$(k).value])))}
