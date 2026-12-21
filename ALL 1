@@ -166,8 +166,8 @@ PORTS = {
     8181: "AdGuard local filter",
     8282: "Web",
     9100: "JetDirect",
-    8088: "CCTV Lite v1.6",
-    8080: "CCTV Lite alternatif",
+    8080: "CCTV Lite v1.6",
+    8088: "CCTV Lite alternatif",
     8098: "CCTV Lite alternatif",
 }
 
@@ -7634,7 +7634,7 @@ if [[ -f $net ]];then
   port=$(awk '/^ *listen [0-9]+ ssl/{print $2;exit}' "$net")
   [[ $port =~ ^(8080|8088|8098|8181|8282)$ ]] || die 'Port lama tidak dikenali'
 else
-  for port in 8088 8080 8098; do
+  for port in 8080 8088 8098; do
     [[ -n $(ss -H -ltn "sport = :$port") ]] || break
   done
   [[ -z $(ss -H -ltn "sport = :$port") ]] || die 'Semua port dashboard terpakai.'
