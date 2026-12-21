@@ -8,7 +8,7 @@
 #
 # Setiap bagian berisi kode asli. Bash menulisnya ke direktori sementara.
 # Cari "def modules(" untuk konfigurasi layanan, termasuk Samba, CUPS dan Nginx.
-# CCTV Lite v1.6 disertakan pada bagian 08. Urutan eksekusi diatur deploy.py.
+# CCTV Lite v1.7 disertakan pada bagian 08. Urutan eksekusi diatur deploy.py.
 # Daftar bagian
 # 01  Peluncur dan konfigurasi 18 modul
 # 02  Instalasi bertahap, RAM dan ruang eMMC
@@ -17,7 +17,7 @@
 # 05  USB, UUID dan penyimpanan
 # 06  DNS, Unbound dan AdGuard Home
 # 07  Media, NES, unduhan dan AriaNg
-# 08  CCTV Lite v1.6
+# 08  CCTV Lite v1.7
 # 09  Telegram, pemantauan dan pemeliharaan
 # 10  Unit systemd dan berkas pendukung
 # 11  Versi lama untuk pemeriksaan migrasi
@@ -146,7 +146,7 @@ PACKAGES = {
     "cctv-lite": "nginx ffmpeg python3 python3-yaml ca-certificates curl apache2-utils openssl iproute2",
     "refresh": "logrotate iproute2",
 }
-SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2 ai-cloudflared cctv-lite".split()
+SERVICES = "unbound AdGuardHome smbd nmbd cups cups.socket saned.socket avahi-daemon jetdirect p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql ai-monitor ai-aria2 ai-cloudflared cctv-lite cctv-session".split()
 PORTS = {
     53: "DNS",
     67: "DHCP",
@@ -166,7 +166,7 @@ PORTS = {
     8181: "AdGuard local filter",
     8282: "Web",
     9100: "JetDirect",
-    8080: "CCTV Lite v1.6",
+    8080: "CCTV Lite v1.7",
     8088: "CCTV Lite alternatif",
     8098: "CCTV Lite alternatif",
 }
@@ -244,7 +244,7 @@ def audit():
         print(capture("lsblk", "-o", "NAME,TYPE,TRAN,FSTYPE,SIZE,UUID,MOUNTPOINTS"))
     capacity.describe()
     capacity.usage(SERVICES)
-    print("CCTV Lite v1.6:", "go2rtc tersedia" if os.access("/opt/cctv-lite/go2rtc", os.X_OK) else "go2rtc belum tersedia")
+    print("CCTV Lite v1.7:", "go2rtc tersedia" if os.access("/opt/cctv-lite/go2rtc", os.X_OK) else "go2rtc belum tersedia")
     print("Root MiB bebas", shutil.disk_usage("/").free // 2**20)
     if shutil.which("ss"):
         busy = listeners()
@@ -1558,7 +1558,7 @@ def apt(names, apply, busy, sshfs=False, budget_only=False, automatic=False):
 def cctv_lite(apply):
     script = Path(__file__).with_name("cctv-lite.sh")
     run("/bin/bash", "-n", str(script))
-    print("CCTV Lite v1.6 | HTTPS | /mnt/External/CCTV", flush=True)
+    print("CCTV Lite v1.7 | HTTPS | /mnt/External/CCTV", flush=True)
     if apply:
         credentials.ensure_account(sys.modules[__name__], "dadi", sys.stdin.isatty())
         run("/bin/bash", str(script), "install")
@@ -1832,7 +1832,7 @@ def verify_profile(results):
         "downloader": ("ai-aria2",), "cloudflared": (tunnel,),
         "tailscale": ("tailscaled",), "refresh": schedules.TIMERS,
         "telegram": ("ai-monitor",),
-        "cctv-lite": ("cctv-lite", "nginx"),
+        "cctv-lite": ("cctv-lite", "cctv-session", "nginx"),
     }
     print("Verifikasi akhir. Beban sistem 1/5/15 menit:", *os.getloadavg())
     for name, units in expected.items():
@@ -4016,7 +4016,7 @@ def packages(report, capture, names, apply, metadata=None):
     budget = archive + installed + extra * MIB
     check(budget, apply)
     if "cctv-lite" in names:
-        print("CCTV Lite v1.6: go2rtc ARM64 dan rekaman HDD di luar simulasi APT.")
+        print("CCTV Lite v1.7: go2rtc ARM64 dan rekaman HDD di luar simulasi APT.")
     return budget
 
 
@@ -5071,7 +5071,7 @@ def edit(app, choice, dry):
             app.run("tailscale", "login")
         return
     elif choice == "8":
-        print("CCTV Lite v1.6 | Akun dadi | Rekaman /mnt/External/CCTV")
+        print("CCTV Lite v1.7 | Akun dadi | Rekaman /mnt/External/CCTV")
         if Path("/opt/cctv-lite/url").is_file():
             print(Path("/opt/cctv-lite/url").read_text().strip())
             if not dry and yes("Ganti sandi dashboard CCTV Lite?"):
@@ -5139,7 +5139,7 @@ def wizard(app, dry):
                     "Samba",
                     "AdGuard Home",
                     "Tailscale",
-                    "CCTV Lite v1.6",
+                    "CCTV Lite v1.7",
                 ],
                 1,
             ):
@@ -7582,10 +7582,10 @@ cat > "$work/AI.d/welcome.html" <<'END_ALL_NEW'
 <p>Halaman ini siap diganti dengan situs Anda. Gunakan hanya berkas publik di direktori web.</p></html>
 END_ALL_NEW
 
-# ===== 08 | CCTV Lite v1.6 =====
+# ===== 08 | CCTV Lite v1.7 =====
 cat > "$work/AI.d/cctv-lite.sh" <<'END_ALL_NEW'
 #!/usr/bin/env bash
-# CCTV Lite v1.6 untuk NAS HG680P ARM64
+# CCTV Lite v1.7 untuk NAS HG680P ARM64
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 if (( EUID )); then exec sudo bash "$(realpath "$0")" "$@"; fi
@@ -8132,7 +8132,7 @@ section{overflow:auto;padding:16px;min-height:0}
 #playing{max-width:72%}
 @media(max-width:850px),(max-height:540px){#playback{display:block;padding:6px}#playback aside,#library{padding:10px;margin-bottom:8px}#days{margin:8px 0}#days button{height:38px}#clips{flex:none;max-height:52vh}#clips button{font-size:12px;padding:5px;gap:5px}#watch{height:50vw;max-height:55vh}}
 </style>
-<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Playback</button><button data-tab="camera">Kamera</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button></nav>
+<nav><h1>◉ CCTV Lite</h1><button data-tab="live" class="on">Live</button><button data-tab="playback">Playback</button><button data-tab="camera">Kamera</button><button data-tab="settings">Pengaturan</button><span id="disk">Memeriksa HDD…</span><div id="tools"><span id="moveStatus" role="status"></span><select id="quality" aria-label="Kualitas Live" title="Kualitas Live"><option value="1" selected>HD</option><option value="2">SD</option></select><b>Monitor</b><select id="grid" aria-label="Tata letak"><option value="1">1 kamera</option><option value="4" selected>4 kamera</option><option value="6">6 kamera</option></select><select id="pick" aria-label="Pilih kamera"></select><button id="lock" type="button">Buka kunci</button><button id="reset" type="button" hidden>Reset</button></div><button id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button><button id="logout" type="button">Logout</button></nav>
 <div id="note" role="status"></div>
 <section id="live"><div id="moveHelp" hidden>Geser kotak atau pilih dua nama untuk bertukar posisi. Remote: OK pada kotak, geser dengan panah, lalu OK untuk menyimpan. Esc untuk batal.</div><div id="positions" hidden></div>
 <div id="tiles"></div><div id="empty" class="pane"><h2>Hubungkan kamera pertama</h2><p>Gunakan akun kamera lokal dari aplikasi Tapo. Siapkan alamat IP kamera dan aktifkan deteksi gerakan.</p><button class="primary" onclick="tab('camera')">Tambah kamera</button></div></section>
@@ -8162,8 +8162,24 @@ let state,slot=1,page='live',signature='',noticeTimer
 function note(t){$('note').textContent=t;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('note').textContent='',8500)}
 function button(p,text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=fn;p.append(b);return b}
 function clearVideo(v){clearTimeout(v.timer);v.onstalled=v.onended=null;v.onerror=null;v.removeAttribute('src');v.load()}
+function endSession(){
+ document.querySelectorAll('video').forEach(clearVideo)
+ document.body.style.visibility='hidden'
+ location.replace('/login')
+}
+$('logout').onclick=async()=>{
+ try{
+  const r=await fetch('/logout',{method:'POST',headers:{'X-CCTV':'1'}})
+  if(!r.ok)throw Error()
+  try{localStorage.setItem('cctvLogout',String(Date.now()))}catch{}
+  endSession()
+ }catch{note('Logout belum berhasil. Periksa koneksi lalu coba lagi.')}
+}
+addEventListener('storage',e=>{if(e.key==='cctvLogout')endSession()})
+addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 async function api(path,data){
  const r=await fetch('/'+path,data?{method:'POST',headers:{'X-CCTV':'1','Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'})
+ if(r.status===401){endSession();throw Error('Sesi berakhir')}
  if(!r.ok){let x=await r.json().catch(()=>({}));throw Error(x.error||'Server sedang menghubungkan ulang')}
  return r.json()
 }
@@ -8489,6 +8505,171 @@ Nice=5
 WantedBy=multi-user.target
 UNIT
 sed -i "/^Group=www-data/a SupplementaryGroups=$(id -g dadi)" "$unit"
+cat > "$work/session.py" <<'GATE17'
+import http.server,http.client,http.cookies,json,re,secrets,socket,socketserver,threading,time,subprocess,collections
+from pathlib import Path
+BASE=Path('/opt/cctv-lite')
+PASS=BASE/'passwd'
+SOCK=Path('/run/cctv-session/web.sock')
+KEY='__Host-cctvlite'
+TTL=43200
+sessions={}
+attempts=collections.deque()
+lock=threading.Lock()
+def version():
+    s=PASS.stat()
+    return s.st_ino,s.st_mtime_ns
+def valid(token):
+    with lock:
+        end,v=sessions.get(token,(0,None))
+        return time.monotonic()<end and version()==v
+def authenticate(data):
+    now=time.monotonic()
+    with lock:
+        while attempts and now-attempts[0]>=60: attempts.popleft()
+        if len(attempts)>=10:return 429,None
+        attempts.append(now)
+    password=data.get('password')
+    if data.get('username')!='dadi' or not isinstance(password,str) or not 1<=len(password.encode())<=72 or any(c in password for c in '\r\n\0'):
+        return 401,None
+    v=version()
+    p=subprocess.run(['/usr/bin/htpasswd','-vi',str(PASS),'dadi'],input=password.encode()+b'\n',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8)
+    if p.returncode or version()!=v:return 401,None
+    token=secrets.token_urlsafe(32)
+    with lock:
+        for k in list(sessions):
+            if sessions[k][0]<=now or sessions[k][1]!=v: sessions.pop(k)
+        if len(sessions)>=64:sessions.pop(next(iter(sessions)))
+        sessions[token]=(now+TTL,v)
+    return 200,token
+class Local(http.client.HTTPConnection):
+    def connect(self):
+        self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.sock.settimeout(45)
+        self.sock.connect('/run/cctv-lite/web.sock')
+class Gate(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def token(self):
+        c=http.cookies.SimpleCookie()
+        try:c.load(self.headers.get('Cookie',''))
+        except http.cookies.CookieError:return ''
+        return c[KEY].value if KEY in c else ''
+    def reply(self,code,body=b'{}',cookie=None,html=False):
+        self.send_response(code)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Type','text/html; charset=utf-8' if html else 'application/json')
+        if cookie is not None:self.send_header('Set-Cookie',f'{KEY}={cookie}; Path=/; Max-Age={TTL if cookie else 0}; Secure; HttpOnly; SameSite=Strict')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers();self.wfile.write(body)
+    def do_POST(self):
+        if self.headers.get('X-CCTV')!='1' or self.headers.get('Sec-Fetch-Site','same-origin')!='same-origin':return self.reply(403)
+        token=self.token()
+        if self.path=='/logout':
+            with lock:sessions.pop(token,None)
+            return self.reply(200,cookie='')
+        if self.path not in ('/login','/api'):return self.reply(404)
+        if self.path=='/api' and not valid(token):return self.reply(401)
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            if not 0<n<=8192:return self.reply(400)
+            body=self.rfile.read(n)
+            if self.path=='/api':return self.forward(token,body)
+            data=json.loads(body)
+            if not isinstance(data,dict):return self.reply(400)
+            code,new=authenticate(data)
+        except (ValueError,UnicodeError):return self.reply(400)
+        except (OSError,subprocess.TimeoutExpired):return self.reply(503)
+        if new:
+            with lock:sessions.pop(token,None)
+        self.reply(code,cookie=new)
+    def do_GET(self):
+        token=self.token()
+        path=self.path.split('?',1)[0]
+        if path=='/login' or (path=='/' and not valid(token)):
+            return self.reply(200,(BASE/'login.html').read_bytes(),html=True)
+        if not valid(token):return self.reply(401)
+        if path=='/':return self.reply(200,(BASE/'index.html').read_bytes(),html=True)
+        if path not in ('/video','/clips','/status') and not re.fullmatch('/live/c[1-6]s[12]',path):return self.reply(404)
+        self.forward(token)
+    def forward(self,token,body=None):
+        path=self.path.split('?',1)[0]
+        live=path.startswith('/live/')
+        c=http.client.HTTPConnection('127.0.0.1',11984,timeout=45) if live else Local('localhost')
+        headers={'X-CCTV':'1','Content-Type':'application/json'}
+        if path=='/video' and self.headers.get('Range'):headers['Range']=self.headers['Range']
+        started=False
+        try:
+            c.request(self.command,'/api/stream.mp4?src='+path[6:] if live else self.path,body,headers)
+            r=c.getresponse()
+            if not valid(token):return self.reply(401)
+            self.send_response(r.status)
+            for k in ('Content-Type','Content-Length','Content-Range','Accept-Ranges'):
+                if r.getheader(k):self.send_header(k,r.getheader(k))
+            self.end_headers();started=True
+            while True:
+                chunk=r.read1(65536)
+                if not chunk or not valid(token):break
+                self.wfile.write(chunk)
+        except (OSError,http.client.HTTPException):
+            if not started:self.reply(502)
+        finally:c.close()
+class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
+    daemon_threads=True
+    request_queue_size=64
+if __name__=='__main__':
+    SOCK.unlink(missing_ok=True)
+    with Server(str(SOCK),Gate) as server:
+        SOCK.chmod(0o660)
+        server.serve_forever()
+GATE17
+cat > "$work/login.html" <<'GATE17'
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Masuk · CCTV Lite</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#000;color:#eff8f1;font:16px system-ui}form{width:min(92vw,390px);background:#0b100e;border:1px solid #385b47;border-radius:18px;padding:30px}h1{color:#aaf6bf;margin:0 0 24px;font-size:26px}input,button{display:block;padding:12px;width:100%;border-radius:9px;font:inherit}input{background:#000;color:white;border:1px solid #506957;margin:7px 0 18px}button{cursor:pointer;background:#aaf6bf;border:none;font-weight:700}small{color:#adc2b8}p{color:#ffca98;font-size:14px}</style>
+<form id="login" action="/login" method="post"><h1>◉ CCTV Lite</h1><label>Nama pengguna<input name="username" autocomplete="username" value="dadi" required></label><label>Kata sandi<input name="password" type="password" autocomplete="current-password" required autofocus></label><button>Masuk</button><p role="alert"></p><small>Sesi berlaku selama 12 jam.</small></form>
+<script>
+const form=document.querySelector('form'),msg=document.querySelector('p'),btn=document.querySelector('button')
+form.onsubmit=async e=>{
+ e.preventDefault();btn.disabled=true;msg.textContent=''
+ try{
+ const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json','X-CCTV':'1'},body:JSON.stringify(Object.fromEntries(new FormData(form)))})
+ if(r.ok){location.replace('/');return}
+ msg.textContent=r.status===429?'Terlalu banyak percobaan. Tunggu satu menit.':r.status===401?'Nama pengguna atau kata sandi salah.':'Layanan login belum siap.'
+ }catch{msg.textContent='Koneksi terputus.'}finally{btn.disabled=false}
+}
+</script></html>
+GATE17
+cat > "$work/cctv-session.service" <<'GATE17'
+[Unit]
+Description=CCTV Lite login and session gateway
+After=cctv-lite.service
+[Service]
+User=dadi
+Group=www-data
+RuntimeDirectory=cctv-session
+RuntimeDirectoryMode=0750
+UMask=0077
+ExecStart=/usr/bin/python3 -IBu /opt/cctv-lite/session.py
+Restart=always
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target
+GATE17
+python3 -m py_compile "$work/session.py"
+install -m644 "$work/session.py" "$work/login.html" "$dir/"
+install -m644 "$work/cctv-session.service" /etc/systemd/system/cctv-session.service
+systemctl daemon-reload
+systemctl enable cctv-session.service
+systemctl restart cctv-session.service
+ready=0
+for n in {1..15};do
+  if curl -fsS --max-time 2 --unix-socket /run/cctv-session/web.sock http://localhost/login 2>/dev/null | grep -q 'id="login"';then ready=1;break;fi
+  sleep 1
+done
+[[ $ready == 1 ]] || die 'Periksa journalctl -u cctv-session'
 cat > "$work/nginx"  <<'NGINX'
 # CCTV Lite NAS
 server {
@@ -8501,8 +8682,8 @@ server {
     allow 100.64.0.0/10;
     allow 127.0.0.1;
     deny all;
-    auth_basic "CCTV Lite";
-    auth_basic_user_file /opt/cctv-lite/passwd;
+    auth_basic off;
+    # CCTV Lite session v1.7
     client_max_body_size 8k;
     access_log off;
     add_header Cache-Control "private, no-store" always;
@@ -8511,19 +8692,10 @@ server {
     add_header Referrer-Policy no-referrer always;
     proxy_buffering off;
     proxy_set_header Authorization "";
-    proxy_set_header Cookie "";
-    location ~ ^/live/(c[1-6]s[12])$ {
-        limit_except GET { deny all; }
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Authorization "";
-        proxy_set_header Cookie "";
-        proxy_set_header Range "";
-        proxy_read_timeout 45s;
-        proxy_pass http://127.0.0.1:11984/api/stream.mp4?src=$1;
-    }
+    proxy_set_header Cookie $http_cookie;
+    proxy_read_timeout 55s;
     location / {
-        proxy_pass http://unix:/run/cctv-lite/web.sock:;
+        proxy_pass http://unix:/run/cctv-session/web.sock:;
     }
 }
 NGINX
@@ -8545,7 +8717,14 @@ for n in {1..16};do
   sleep 1
 done
 [[ -s $work/status ]] || die 'Periksa journalctl -u cctv-lite -n 30'
-[[ $(curl --noproxy '*' -ks -o /dev/null -w '%{http_code}' --resolve "cctv-lite.local:$port:127.0.0.1" "https://cctv-lite.local:$port/") == 401 ]] || die 'Periksa autentikasi Nginx'
+probe(){
+ curl --noproxy '*' -ksS --max-time 6 -o "$work/probe" -w '%{http_code}' --resolve "cctv-lite.local:$port:127.0.0.1" "https://cctv-lite.local:$port/$1"
+}
+sleep 1
+[[ $(probe '') == 200 ]] && grep -q 'id="login"' "$work/probe" || die 'Halaman login tidak tersedia'
+for route in status live/c1s1 clips video;do
+ [[ $(probe "$route") == 401 ]] || die "Periksa proteksi $route"
+done
 for n in {1..10};do
   if ss -H -ltn 'sport = :11984' |grep -q '127.0.0.1:11984' && ss -H -ltn 'sport = :18554' |grep -q '127.0.0.1:18554';then break;fi
   sleep 1
@@ -9667,7 +9846,7 @@ INDEX = Path("/var/lib/apt/lists")
 STATUS = Path("/run/all-ai-refresh.json")
 SERVICES = """unbound AdGuardHome smbd nmbd cups saned.socket avahi-daemon jetdirect
 p910nd nginx cloudflared tailscaled armbianbot aria2 ariang mariadb mysql postgresql
-ai-monitor ai-aria2 ai-cloudflared cctv-lite""".split()
+ai-monitor ai-aria2 ai-cloudflared cctv-lite cctv-session""".split()
 # Only these services can be explicitly opted into a single start on failure.
 RECOVER = {"ai-monitor", "ai-cloudflared", "nginx", "unbound", "AdGuardHome"}
 BOUNDS = {
